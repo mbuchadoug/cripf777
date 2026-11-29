@@ -1310,6 +1310,121 @@ router.get("/export/csv", async (req, res) => {
 });
 
 // ══════════════════════════════════════════════════════════════
+// EXPORT: Download the whole 8QT question bank (with answers)
+// GET /admin/8qt/questions-export?format=zip|json|csv
+//   Optional filters: ?lang=en|sn  ?active=true|false  (default: everything)
+// Zero dependencies — builds the zip itself.
+// ══════════════════════════════════════════════════════════════
+function _zipCrc32(buf) {
+  let c = ~0;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1));
+  }
+  return (~c) >>> 0;
+}
+function _zipStore(files) {
+  const parts = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = Buffer.from(f.name, "utf8");
+    const data = f.data, crc = _zipCrc32(data), size = data.length;
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0, 6);
+    lh.writeUInt16LE(0, 8); lh.writeUInt16LE(0, 10); lh.writeUInt16LE(0, 12);
+    lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(size, 18); lh.writeUInt32LE(size, 22);
+    lh.writeUInt16LE(name.length, 26); lh.writeUInt16LE(0, 28);
+    parts.push(lh, name, data);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6);
+    ch.writeUInt16LE(0, 8); ch.writeUInt16LE(0, 10); ch.writeUInt16LE(0, 12); ch.writeUInt16LE(0, 14);
+    ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(size, 20); ch.writeUInt32LE(size, 24);
+    ch.writeUInt16LE(name.length, 28); ch.writeUInt16LE(0, 30); ch.writeUInt16LE(0, 32);
+    ch.writeUInt16LE(0, 34); ch.writeUInt16LE(0, 36); ch.writeUInt32LE(0, 38); ch.writeUInt32LE(offset, 42);
+    central.push(ch, name);
+    offset += lh.length + name.length + data.length;
+  }
+  const centralStart = offset;
+  let centralSize = 0;
+  for (const c of central) centralSize += c.length;
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(0, 4); end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(centralSize, 12); end.writeUInt32LE(centralStart, 16); end.writeUInt16LE(0, 20);
+  return Buffer.concat([...parts, ...central, end]);
+}
+
+router.get("/questions-export", async (req, res) => {
+  try {
+    const format = String(req.query.format || "zip").toLowerCase();
+
+    const filter = {};
+    if (req.query.active === "true")  filter.active = true;
+    if (req.query.active === "false") filter.active = false;
+    if (req.query.lang === "sn") filter.lang = "sn";
+    else if (req.query.lang === "en") filter.$or = [{ lang: "en" }, { lang: { $exists: false } }, { lang: null }];
+
+    const questions = await EightQTQuestion.find(filter)
+      .sort({ quotient: 1, createdAt: 1 })
+      .lean();
+
+    const jsonData = questions.map(q => ({
+      _id: String(q._id),
+      quotient: q.quotient,
+      lang: q.lang || "en",
+      text: q.text,
+      isBlended: !!q.isBlended,
+      active: q.active !== false,
+      importBatch: q.importBatch || null,
+      createdAt: q.createdAt,
+      options: (q.options || []).map(o => ({ text: o.text, scores: o.scores || {} }))
+    }));
+    const jsonStr = JSON.stringify(jsonData, null, 2);
+
+    const scoresToStr = sc => Object.entries(sc || {}).map(([k, v]) => `${k}:${v}`).join(" | ");
+    const maxOpts = questions.reduce((m, q) => Math.max(m, (q.options || []).length), 0) || 4;
+    const headers = ["Quotient", "Lang", "Question", "Active", "Blended"];
+    for (let i = 1; i <= maxOpts; i++) headers.push(`Option ${i}`, `Option ${i} Scores`);
+    const rows = questions.map(q => {
+      const row = [q.quotient, q.lang || "en", q.text, q.active !== false ? "yes" : "no", q.isBlended ? "yes" : "no"];
+      for (let i = 0; i < maxOpts; i++) {
+        const o = (q.options || [])[i];
+        row.push(o ? o.text : "", o ? scoresToStr(o.scores) : "");
+      }
+      return row;
+    });
+    const csvStr = [headers, ...rows]
+      .map(r => r.map(v => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`).join(","))
+      .join("\r\n");
+
+    const stamp = Date.now();
+
+    if (format === "json") {
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Content-Disposition", `attachment; filename="8qt-questions-${stamp}.json"`);
+      return res.send(jsonStr);
+    }
+    if (format === "csv") {
+      res.setHeader("Content-Type", "text/csv");
+      res.setHeader("Content-Disposition", `attachment; filename="8qt-questions-${stamp}.csv"`);
+      return res.send(csvStr);
+    }
+
+    const zip = _zipStore([
+      { name: "8qt-questions.json", data: Buffer.from(jsonStr, "utf8") },
+      { name: "8qt-questions.csv",  data: Buffer.from(csvStr, "utf8") }
+    ]);
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", `attachment; filename="8qt-questions-${stamp}.zip"`);
+    return res.send(zip);
+  } catch (err) {
+    console.error("[8qt questions export]", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+// ══════════════════════════════════════════════════════════════
 // QUIZZES  (dynamic size + fixed titled quizzes)
 // ══════════════════════════════════════════════════════════════
 
