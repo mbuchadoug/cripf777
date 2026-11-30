@@ -1310,10 +1310,136 @@ router.get("/export/csv", async (req, res) => {
 });
 
 // ══════════════════════════════════════════════════════════════
+// EXPORT: Attempts summary as a downloadable PDF
+// GET /admin/8qt/export/pdf?status=finished&certStatus=issued  (filters optional)
+// Lists every attempt: who (name or anonymous code), registered vs anonymous,
+// email, country, quiz, status, certificate status, and dates.
+// Zero dependencies - builds the PDF itself (Helvetica, A4 landscape).
+// ══════════════════════════════════════════════════════════════
+function _pdfEsc(s) {
+  return String(s == null ? "" : s)
+    .replace(/[^\x00-\xFF]/g, "?")
+    .replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)")
+    .replace(/[\r\n\t]/g, " ");
+}
+function _buildPdf(pages) {
+  const parts = {}; const pageNums = []; let n = 5; const cs = [];
+  for (const c of pages) { const cn = n++, pn = n++; pageNums.push(pn); cs.push({ cn, pn, c }); }
+  parts[1] = "<< /Type /Catalog /Pages 2 0 R >>";
+  parts[2] = `<< /Type /Pages /Kids [${pageNums.map(p => p + " 0 R").join(" ")}] /Count ${pageNums.length} >>`;
+  parts[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
+  parts[4] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>";
+  for (const o of cs) {
+    parts[o.cn] = `<< /Length ${Buffer.byteLength(o.c, "latin1")} >>\nstream\n${o.c}\nendstream`;
+    parts[o.pn] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${o.cn} 0 R >>`;
+  }
+  const total = n - 1; let out = "%PDF-1.4\n"; const off = [];
+  for (let i = 1; i <= total; i++) { off[i] = Buffer.byteLength(out, "latin1"); out += `${i} 0 obj\n${parts[i]}\nendobj\n`; }
+  const xs = Buffer.byteLength(out, "latin1");
+  out += `xref\n0 ${total + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= total; i++) out += String(off[i]).padStart(10, "0") + " 00000 n \n";
+  out += `trailer\n<< /Size ${total + 1} /Root 1 0 R >>\nstartxref\n${xs}\n%%EOF`;
+  return Buffer.from(out, "latin1");
+}
+function _attemptsPdf({ title, subtitle, stats, cols, rows }) {
+  const PW = 842, PH = 595, M = 30, top = PH - M, bottom = M + 16, size = 8, lh = 12.5;
+  const wc = w => Math.max(3, Math.floor((w - 6) / (size * 0.5)));
+  const trunc = (s, w) => { s = String(s == null ? "" : s); const m = wc(w); return s.length > m ? s.slice(0, m - 2) + ".." : s; };
+  let pages = [], buf = "", y;
+  const row = (vals, bold) => { const f = bold ? "F2" : "F1"; let x = M; for (let i = 0; i < cols.length; i++) { buf += `BT /${f} ${size} Tf 1 0 0 1 ${x} ${y} Tm (${_pdfEsc(trunc(vals[i], cols[i].w))}) Tj ET\n`; x += cols[i].w; } y -= lh; };
+  const rule = () => { buf += `0.7 w 0.8 0.82 0.86 RG ${M} ${y + lh - 2} m ${PW - M} ${y + lh - 2} l S\n`; };
+  const header = first => {
+    buf = ""; y = top;
+    if (first) {
+      buf += `BT /F2 15 Tf 1 0 0 1 ${M} ${y} Tm (${_pdfEsc(title)}) Tj ET\n`; y -= 19;
+      if (subtitle) { buf += `BT /F1 9 Tf 1 0 0 1 ${M} ${y} Tm (${_pdfEsc(subtitle)}) Tj ET\n`; y -= 15; }
+      buf += `BT /F2 9 Tf 1 0 0 1 ${M} ${y} Tm (${_pdfEsc(stats)}) Tj ET\n`; y -= 20;
+    }
+    row(cols.map(c => c.h), true); rule();
+  };
+  header(true);
+  for (const r of rows) { if (y < bottom) { pages.push(buf); header(false); } row(cols.map(c => r[c.key]), false); }
+  pages.push(buf);
+  const tot = pages.length;
+  pages = pages.map((p, i) => p + `BT /F1 7 Tf 1 0 0 1 ${M} ${M - 8} Tm (${_pdfEsc("CRIPFCnt 8QT - Attempts Summary  -  page " + (i + 1) + " of " + tot)}) Tj ET\n`);
+  return _buildPdf(pages);
+}
+
+router.get("/export/pdf", async (req, res) => {
+  try {
+    const filter = {};
+    if (req.query.status) filter.status = req.query.status;
+    if (req.query.certStatus) filter.certificateStatus = req.query.certStatus;
+
+    const attempts = await EightQTAttempt.find(filter)
+      .select("userId participantName participantCode certificateName certificateEmail certificateStatus status createdAt startedAt finishedAt profile quizTitle quizId")
+      .populate("userId", "email firstName lastName")
+      .populate("quizId", "title")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const rows = attempts.map((a, i) => {
+      const reg = !!a.userId;
+      const name = a.certificateName
+        || (reg ? [a.userId.firstName, a.userId.lastName].filter(Boolean).join(" ") : "")
+        || a.participantName || a.participantCode || "-";
+      const email = a.certificateEmail || (reg ? a.userId.email : "") || "-";
+      return {
+        idx: String(i + 1),
+        name,
+        type: reg ? "Registered" : "Anonymous",
+        email,
+        country: a.profile?.country || "",
+        quiz: a.quizId?.title || a.quizTitle || "-",
+        status: a.status === "finished" ? "Finished" : "In progress",
+        cert: a.certificateStatus || "none",
+        started: catDateTime(a.startedAt || a.createdAt),
+        finished: catDateTime(a.finishedAt)
+      };
+    });
+
+    const total = attempts.length;
+    const finished = attempts.filter(a => a.status === "finished").length;
+    const anon = attempts.filter(a => !a.userId).length;
+    const issued = attempts.filter(a => a.certificateStatus === "issued").length;
+    const stats = `Total ${total}   Finished ${finished}   In progress ${total - finished}   Registered ${total - anon}   Anonymous ${anon}   Certificates issued ${issued}`;
+
+    const cols = [
+      { key: "idx",      h: "#",              w: 26 },
+      { key: "name",     h: "Participant",    w: 130 },
+      { key: "type",     h: "Type",           w: 66 },
+      { key: "email",    h: "Email",          w: 150 },
+      { key: "country",  h: "Country",        w: 58 },
+      { key: "quiz",     h: "Quiz",           w: 80 },
+      { key: "status",   h: "Status",         w: 60 },
+      { key: "cert",     h: "Cert",           w: 52 },
+      { key: "started",  h: "Started (CAT)",  w: 78 },
+      { key: "finished", h: "Finished (CAT)", w: 78 }
+    ];
+
+    const pdf = _attemptsPdf({
+      title: "CRIPFCnt 8QT - Attempts Summary",
+      subtitle: `Generated ${catDateTime(new Date())}`,
+      stats,
+      cols,
+      rows
+    });
+
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="8qt-attempts-summary-${Date.now()}.pdf"`);
+    return res.send(pdf);
+  } catch (err) {
+    console.error("[8qt attempts pdf]", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
+// ══════════════════════════════════════════════════════════════
 // EXPORT: Download the whole 8QT question bank (with answers)
 // GET /admin/8qt/questions-export?format=zip|json|csv
 //   Optional filters: ?lang=en|sn  ?active=true|false  (default: everything)
-// Zero dependencies — builds the zip itself.
+// Zero dependencies - builds the zip itself.
 // ══════════════════════════════════════════════════════════════
 function _zipCrc32(buf) {
   let c = ~0;
