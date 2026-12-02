@@ -209,8 +209,11 @@ router.post("/vouchers/generate", authRequired, async (req, res) => {
       ? `${plan.rosProfile()}_d${devices}_${downKbps || 0}_${upKbps || 0}`
       : plan.rosProfile();
 
-    // Price: an explicit override wins; otherwise auto-price for this device count.
-    const unitPrice = b.price != null ? Number(b.price) : suggestPrice({ durationMinutes, devices }).price;
+    // Price: an explicit override (the "Custom price" box) wins; otherwise use the
+    // PLAN'S own price (a $1 plan makes $1 vouchers). Only fall back to auto-pricing
+    // when the plan has no price set, so a selected plan never silently re-prices.
+    const unitPrice = b.price != null ? Number(b.price)
+      : (Number(plan.price) > 0 ? Number(plan.price) : suggestPrice({ durationMinutes, devices }).price);
     if (admin.role === "issuer" && admin.dailyLimitUsd > 0) {
       const { total } = await issuedTodayUsd(admin._id);
       const batchValue = unitPrice * count;
