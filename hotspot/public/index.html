@@ -369,6 +369,52 @@ function copyBatchCodes(){ if(lastBatch) copyList(lastBatch.vouchers.map(v=>v.co
 function printBatchCards(){ if(lastBatch) printCodeCards(lastBatch.vouchers.map(cardFromVoucher),{wifi:lastBatch.wifiName}); }
 function printOneCode(){ if(curVoucher) printCodeCards([cardFromVoucher(curVoucher)],{single:true}); }
 
+// ── Thermal 80mm receipt printing ──
+// Pure black, big text, ONE high-res QR, compact height. Designed natively for an
+// 80mm till roll so you print at 100% scale (NOT 200%) and it stays crisp.
+function printThermal(vouchers, opts){
+  opts=opts||{};
+  if(!vouchers||!vouchers.length){ flash("Nothing to print"); return; }
+  const wifi=esc(opts.wifi||JOIN_SSID||WIFI_NAME);
+  const receipt=v=>{
+    const meta=dur(v.durationMinutes,v.durationType)+" · "+v.deviceCap+" device"+(v.deviceCap>1?"s":"")+(v.dataCapMB?" · "+(v.dataCapMB/1024)+"GB":"")+(v.price?" · $"+v.price:"");
+    const qr=qrDataUrl(autoLoginUrl(v.code),420);   // high-res so it stays sharp on 203dpi
+    return `<div class="rcpt">
+      <div class="r-brand">CENTRAL CYBER <span class="r-w">WiFi</span></div>
+      <div class="r-rule"></div>
+      <div class="r-code">${esc(v.code)}</div>
+      <div class="r-meta">${esc(meta)}</div>
+      ${qr?`<img class="r-qr" src="${qr}"><div class="r-qlbl">SCAN TO LOG IN</div>`:""}
+      <div class="r-join">Not on WiFi yet? Connect to<br><b>"${wifi}"</b>, open the sign-in page,<br>then type your code: <b>${esc(v.code)}</b></div>
+      <div class="r-rule"></div>
+      <div class="r-foot">Powered by Central Cyber</div>
+    </div>`;
+  };
+  const html=`<!doctype html><html><head><meta charset="utf-8"><title>Receipt</title><style>
+    @page{ size:80mm auto; margin:0; }
+    *{ box-sizing:border-box; margin:0; padding:0; font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif; color:#000; }
+    html,body{ width:80mm; background:#fff; }
+    .rcpt{ width:72mm; margin:0 auto; padding:3mm 0 6mm; text-align:center; page-break-after:always; }
+    .r-brand{ font-size:13pt; font-weight:800; letter-spacing:.3px; }
+    .r-w{ font-size:9pt; font-weight:700; }
+    .r-rule{ border-top:2px solid #000; margin:2.5mm 0; }
+    .r-code{ font-family:"Courier New",monospace; font-size:32pt; font-weight:800; letter-spacing:2px; margin:1mm 0; }
+    .r-meta{ font-size:11pt; font-weight:700; }
+    .r-qr{ width:44mm; height:44mm; display:block; margin:4mm auto 1mm; image-rendering:pixelated; }
+    .r-qlbl{ font-size:9pt; font-weight:800; letter-spacing:1px; }
+    .r-join{ font-size:10pt; line-height:1.5; margin-top:4mm; }
+    .r-foot{ font-size:8.5pt; font-weight:700; letter-spacing:1px; }
+  </style></head><body>${vouchers.map(receipt).join("")}
+  <script>window.onload=function(){setTimeout(function(){window.focus();window.print();},250);}<\/script></body></html>`;
+  const f=document.createElement("iframe");
+  f.style.cssText="position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+  document.body.appendChild(f);
+  const doc=f.contentWindow.document; doc.open(); doc.write(html); doc.close();
+  setTimeout(()=>{try{document.body.removeChild(f);}catch{}} ,120000);
+}
+function printThermalOne(){ if(curVoucher) printThermal([curVoucher]); }
+function printThermalBatch(){ if(lastBatch) printThermal(lastBatch.vouchers,{wifi:lastBatch.joinSsid||lastBatch.wifiName}); }
+
 // ---------- auth ----------
 async function doLogin(){
   const username=document.getElementById("lg-user").value, password=document.getElementById("lg-pass").value;
@@ -463,6 +509,7 @@ async function viewGenerate(){
         <div class="field"><label>Duration (minutes)</label><input id="g-duration" type="number" min="1" value="120" oninput="suggestGenPrice()"></div>
         <div class="field"><label>Download (Mbps)</label><input id="g-down" type="number" min="0" step="0.5" value="0" placeholder="0 = unlimited"></div>
         <div class="field"><label>Upload (Mbps)</label><input id="g-up" type="number" min="0" step="0.5" value="0" placeholder="0 = unlimited"></div>
+        <div class="field"><label>Data cap (GB)</label><input id="g-dataGB" type="number" min="0" step="0.5" value="0" placeholder="0 = unlimited"></div>
       </div>
       <div class="muted" style="font-size:12px;margin:-4px 0 10px">Speeds: 0 = unlimited. These override the plan for this batch only.</div>
       <div class="field"><label>Payment</label><select id="g-pay"><option value="cash">Cash</option><option value="ecocash">EcoCash</option><option value="complimentary">Free / staff</option><option value="other">Other</option></select></div>
@@ -485,6 +532,7 @@ function fillPlanDefaults(p){
   set("g-duration", p.durationMinutes||60);
   set("g-down", (p.downKbps||0)/1000);
   set("g-up", (p.upKbps||0)/1000);
+  set("g-dataGB", (p.dataCapMB||0)/1024);
 }
 function selectPlan(key){
   genPlan=key;
@@ -527,7 +575,7 @@ async function generate(){
   if(!genPlan){ if(err) err.textContent="Pick a plan first."; return; }
   try{
     const mbps=id=>Math.round(Math.max(0,Number(document.getElementById(id)?.value||0))*1000);
-    const body={planKey:genPlan,count:Number(document.getElementById("g-count")?.value||1),devices:Number(document.getElementById("g-devices")?.value||1),durationMinutes:Number(document.getElementById("g-duration")?.value||0)||undefined,downKbps:mbps("g-down"),upKbps:mbps("g-up"),paymentMethod:document.getElementById("g-pay")?.value,note:document.getElementById("g-note")?.value};
+    const body={planKey:genPlan,count:Number(document.getElementById("g-count")?.value||1),devices:Number(document.getElementById("g-devices")?.value||1),durationMinutes:Number(document.getElementById("g-duration")?.value||0)||undefined,downKbps:mbps("g-down"),upKbps:mbps("g-up"),dataCapMB:Math.round((Number(document.getElementById("g-dataGB")?.value)||0)*1024),paymentMethod:document.getElementById("g-pay")?.value,note:document.getElementById("g-note")?.value};
     const cp=document.getElementById("g-price")?.value;
     if(cp!=="" && cp!=null) body.price=Number(cp);
     const d=await api("/vouchers/generate",{method:"POST",body:JSON.stringify(body)});
@@ -542,7 +590,8 @@ function renderSlips(d){
       <div class="row noprint">${d.routerOnline?'':'<span class="tag t-expired">saved - will sync to router</span>'}
         <button class="btn btn-ghost btn-sm" onclick="exportBatchExcel()">Excel</button>
         <button class="btn btn-ghost btn-sm" onclick="copyBatchCodes()">Copy codes</button>
-        <button class="btn btn-ghost btn-sm" onclick="printBatchCards()">Print tickets</button>
+        <button class="btn btn-ghost btn-sm" onclick="printBatchCards()">Print tickets (A4)</button>
+        <button class="btn btn-ghost btn-sm" onclick="printThermalBatch()">Receipt (80mm)</button>
         <button class="btn btn-ghost btn-sm" onclick="window.print()">Print QR slips</button></div></div>
     <div class="slips" id="slips"></div>`;
   const wifi=d.wifiName, plan=d.plan||{};
@@ -616,7 +665,7 @@ async function openVoucher(code){
       <div class="card" style="text-align:center"><div class="mono" style="font-size:26px;font-weight:700">${esc(v.code)}</div><span class="tag t-${v.status}" style="margin-top:8px;display:inline-block">${v.status}</span></div>
       <div class="card" style="margin-top:12px">
         <div class="kv"><span class="k">Plan</span><span>${esc(v.planLabel||"")}</span></div>
-        <div class="kv"><span class="k">Allows</span><span>${dur(v.durationMinutes,v.durationType)} · ${v.deviceCap} device${v.deviceCap>1?'s':''}</span></div>
+        <div class="kv"><span class="k">Allows</span><span>${dur(v.durationMinutes,v.durationType)} · ${v.deviceCap} device${v.deviceCap>1?'s':''}${v.dataCapMB?` · ${(v.dataCapMB/1024)}GB data`:''}</span></div>
         <div class="kv"><span class="k">Made by</span><span>${esc(v.createdByName||"")}</span></div>
         <div class="kv"><span class="k">Made on</span><span>${fmtDate(v.createdAt)}</span></div>
         <div class="kv"><span class="k">First used</span><span>${fmtDate(v.firstUsedAt)}</span></div>
@@ -635,6 +684,7 @@ async function openVoucher(code){
           <div class="field" style="margin:0"><label>Devices</label><input id="ev-dev" type="number" min="1" max="20" value="${v.deviceCap}"></div>
           <div class="field" style="margin:0"><label>Download (Mbps)</label><input id="ev-down" type="number" min="0" step="0.5" value="${((v.downKbps||0)/1000)}"></div>
           <div class="field" style="margin:0"><label>Upload (Mbps)</label><input id="ev-up" type="number" min="0" step="0.5" value="${((v.upKbps||0)/1000)}"></div>
+          <div class="field" style="margin:0"><label>Data cap (GB, 0=∞)</label><input id="ev-dataGB" type="number" min="0" step="0.5" value="${((v.dataCapMB||0)/1024)}"></div>
           <div class="field" style="margin:0"><label>Price ($)</label><input id="ev-price" type="number" min="0" value="${v.price}"></div>
           <div class="field" style="margin:0"><label>Note</label><input id="ev-note" value="${esc(v.note||"")}"></div>
         </div>
@@ -642,7 +692,8 @@ async function openVoucher(code){
         <div class="err" id="ev-err"></div>
       </div>`:""}
       <div class="section-title"><h2 style="font-size:15px">Phones that used it</h2></div>${devs}
-      <button class="btn btn-gold btn-block noprint" style="margin-top:14px" onclick="printOneCode()">🖨 Print this code (paper ticket)</button>
+      <button class="btn btn-gold btn-block noprint" style="margin-top:14px" onclick="printThermalOne()">🧾 Print receipt (thermal 80mm)</button>
+      <button class="btn btn-ghost btn-block noprint" style="margin-top:8px" onclick="printOneCode()">🖨 Print ticket (A4 / normal printer)</button>
       <div class="grid noprint" style="grid-template-columns:1fr 1fr;margin-top:10px;gap:10px">
         <button class="btn btn-pine" onclick="extendV('${v.code}')">Add time</button>
         ${v.status==="disabled"?`<button class="btn btn-ghost" onclick="enableV('${v.code}')">Turn back on</button>`:`<button class="btn btn-ghost" onclick="disableV('${v.code}')">Turn off</button>`}
@@ -661,6 +712,7 @@ async function saveVoucherEdit(code){
     durationMinutes:Number(document.getElementById("ev-dur")?.value||0)||undefined,
     deviceCap:Number(document.getElementById("ev-dev")?.value||0)||undefined,
     downKbps:mbps("ev-down"), upKbps:mbps("ev-up"),
+    dataCapMB:Math.round((Number(document.getElementById("ev-dataGB")?.value)||0)*1024),
     price:Number(document.getElementById("ev-price")?.value||0),
     note:document.getElementById("ev-note")?.value||""
   };
@@ -853,6 +905,7 @@ async function openRoom(id){
           <div class="field" style="margin:0"><label>Download (Mbps)</label><input id="rc-down" type="number" min="0" step="0.5" value="${(r.downKbps||0)/1000}"></div>
           <div class="field" style="margin:0"><label>Upload (Mbps)</label><input id="rc-up" type="number" min="0" step="0.5" value="${(r.upKbps||0)/1000}"></div>
           <div class="field" style="margin:0"><label>Devices allowed</label><input id="rc-dev" type="number" min="1" max="20" value="${r.deviceCap}"></div>
+          <div class="field" style="margin:0"><label>Data cap (GB, 0=∞)</label><input id="rc-dataGB" type="number" min="0" step="0.5" value="${(r.dataCapMB||0)/1024}"></div>
           <div class="field" style="margin:0"><label>New code (optional)</label><input id="rc-pass" placeholder="leave blank to keep"></div>
         </div>
         <button class="btn btn-pine btn-block" style="margin-top:12px" onclick="saveRoom('${r.id}')">Save speed / devices</button>
@@ -879,7 +932,7 @@ async function checkoutRoom(id){ if(!confirm("Check out this room? WiFi turns of
 async function saveRoom(id){
   const err=document.getElementById("rc-err"); if(err)err.textContent="";
   const mbps=x=>Math.round(Math.max(0,Number(document.getElementById(x)?.value||0))*1000);
-  const body={ downKbps:mbps("rc-down"), upKbps:mbps("rc-up"), deviceCap:Number(document.getElementById("rc-dev")?.value||3) };
+  const body={ downKbps:mbps("rc-down"), upKbps:mbps("rc-up"), deviceCap:Number(document.getElementById("rc-dev")?.value||3), dataCapMB:Math.round((Number(document.getElementById("rc-dataGB")?.value)||0)*1024) };
   const pw=document.getElementById("rc-pass")?.value; if(pw) body.password=pw;
   try{ await api("/accounts/"+id,{method:"PATCH",body:JSON.stringify(body)}); flash("Saved"); openRoom(id); loadRooms(true); }
   catch(e){ if(err)err.textContent=e.message; else alert(e.message); }
@@ -912,6 +965,7 @@ async function viewAccounts(){
         <div class="field" style="margin:0"><label>Price $ (renew/top-up)</label><input id="ac-price" type="number" min="0" value="0"></div>
         <div class="field" style="margin:0"><label>Download (Mbps, 0=∞)</label><input id="ac-down" type="number" min="0" step="0.5" value="0"></div>
         <div class="field" style="margin:0"><label>Upload (Mbps, 0=∞)</label><input id="ac-up" type="number" min="0" step="0.5" value="0"></div>
+        <div class="field" style="margin:0"><label>Data cap (GB, 0=∞)</label><input id="ac-dataGB" type="number" min="0" step="0.5" value="0"></div>
       </div>
       <button class="btn btn-gold btn-block" style="margin-top:12px" onclick="createAccount()">Create account</button>
       <div class="err" id="ac-err"></div>
@@ -961,7 +1015,8 @@ async function createAccount(){
     unit:document.getElementById("ac-unit").value, type:document.getElementById("ac-type").value,
     billing:document.getElementById("ac-billing").value, durationMinutes:durMin,
     deviceCap:Number(document.getElementById("ac-dev").value||2), price:Number(document.getElementById("ac-price").value||0),
-    downKbps:mbps("ac-down"), upKbps:mbps("ac-up")
+    downKbps:mbps("ac-down"), upKbps:mbps("ac-up"),
+    dataCapMB:Math.round((Number(document.getElementById("ac-dataGB")?.value)||0)*1024)
   };
   try{ await api("/accounts",{method:"POST",body:JSON.stringify(body)});
     ["ac-name","ac-user","ac-pass","ac-phone","ac-unit"].forEach(id=>{const e=document.getElementById(id);if(e)e.value="";});
@@ -1011,6 +1066,7 @@ async function openAccount(id){
           <div class="field" style="margin:0"><label>Price $</label><input id="ea-price" type="number" min="0" value="${a.price}"></div>
           <div class="field" style="margin:0"><label>Download (Mbps)</label><input id="ea-down" type="number" min="0" step="0.5" value="${(a.downKbps||0)/1000}"></div>
           <div class="field" style="margin:0"><label>Upload (Mbps)</label><input id="ea-up" type="number" min="0" step="0.5" value="${(a.upKbps||0)/1000}"></div>
+          <div class="field" style="margin:0"><label>Data cap (GB, 0=∞)</label><input id="ea-dataGB" type="number" min="0" step="0.5" value="${(a.dataCapMB||0)/1024}"></div>
           <div class="field" style="margin:0"><label>New password (optional)</label><input id="ea-pass" placeholder="leave blank to keep"></div>
           <div class="field" style="margin:0"><label>Status</label><select id="ea-status"><option value="active"${a.status==='active'?' selected':''}>Active</option><option value="suspended"${a.status==='suspended'?' selected':''}>Suspended</option></select></div>
         </div>
@@ -1034,7 +1090,7 @@ async function openAccount(id){
 async function saveAccountEdit(id){
   const err=document.getElementById("ea-err"); if(err)err.textContent="";
   const mbps=x=>Math.round(Math.max(0,Number(document.getElementById(x)?.value||0))*1000);
-  const body={deviceCap:Number(document.getElementById("ea-dev")?.value||1),price:Number(document.getElementById("ea-price")?.value||0),downKbps:mbps("ea-down"),upKbps:mbps("ea-up"),status:document.getElementById("ea-status")?.value};
+  const body={deviceCap:Number(document.getElementById("ea-dev")?.value||1),price:Number(document.getElementById("ea-price")?.value||0),downKbps:mbps("ea-down"),upKbps:mbps("ea-up"),dataCapMB:Math.round((Number(document.getElementById("ea-dataGB")?.value)||0)*1024),status:document.getElementById("ea-status")?.value};
   const pw=document.getElementById("ea-pass")?.value; if(pw) body.password=pw;
   try{ await api("/accounts/"+id,{method:"PATCH",body:JSON.stringify(body)}); openAccount(id); loadAccounts(); }
   catch(e){ if(err)err.textContent=e.message; else alert(e.message); }
@@ -1107,6 +1163,7 @@ async function viewSellers(){
           <div class="field" style="margin:0"><label>Price ($) - <span id="p-suggest" class="muted"></span></label><input id="p-price" type="number" value="1"></div>
           <div class="field" style="margin:0"><label>Down kbps (0=∞)</label><input id="p-down" type="number" value="4000"></div>
           <div class="field" style="margin:0"><label>Up kbps (0=∞)</label><input id="p-up" type="number" value="1000"></div>
+          <div class="field" style="margin:0"><label>Data cap (GB, 0=∞)</label><input id="p-dataGB" type="number" min="0" step="0.5" value="0"></div>
         </div>
         <button class="btn btn-pine btn-block" style="margin-top:12px" onclick="savePlan()">Save plan</button>
         <div class="err" id="p-err"></div>
@@ -1114,7 +1171,7 @@ async function viewSellers(){
       <div class="tablewrap"><table><thead><tr><th>Plan</th><th>Allows</th><th>Price</th><th>Status</th><th></th></tr></thead>
         <tbody>${plans.map(p=>`<tr>
           <td data-label="Plan">${esc(p.label)} <span class="muted mono">${esc(p.key)}</span></td>
-          <td data-label="Allows">${dur(p.durationMinutes,p.durationType)} · ${p.deviceCap}d${p.downKbps?` · ${(p.downKbps/1000)}Mbps`:''}</td>
+          <td data-label="Allows">${dur(p.durationMinutes,p.durationType)} · ${p.deviceCap}d${p.downKbps?` · ${(p.downKbps/1000)}Mbps`:''}${p.dataCapMB?` · ${(p.dataCapMB/1024)}GB`:''}</td>
           <td data-label="Price">${p.price} ${p.currency}</td>
           <td data-label="Status">${p.active===false?'<span class="tag t-disabled">hidden</span>':'<span class="tag t-active">live</span>'}</td>
           <td data-label=""><div class="row" style="gap:6px;justify-content:flex-end">
@@ -1148,6 +1205,7 @@ function fillPlanForm(p){
   set("p-label",p?p.label:""); set("p-key",p?p.key:"");
   set("p-min",p?p.durationMinutes:120); set("p-dev",p?p.deviceCap:1);
   set("p-price",p?p.price:1); set("p-down",p?(p.downKbps||0):4000); set("p-up",p?(p.upKbps||0):1000);
+  set("p-dataGB",p?((p.dataCapMB||0)/1024):0);
   const t=document.getElementById("p-type"); if(t) t.value=(p&&p.durationType==="clock")?"clock":"uptime";
   const h=document.getElementById("p-form-title"); if(h) h.textContent = p?`Edit "${p.label}"`:"Add a package";
   const e=document.getElementById("p-err"); if(e) e.textContent="";
@@ -1155,11 +1213,11 @@ function fillPlanForm(p){
 }
 function editPlan(key){ const p=adminPlans.find(x=>x.key===key); if(!p)return; fillPlanForm(p); try{document.getElementById("p-form-title").scrollIntoView({behavior:"smooth",block:"center"});}catch{} }
 function newPlan(){ fillPlanForm(null); try{document.getElementById("p-label").focus();}catch{} }
-async function togglePlan(key){ const p=adminPlans.find(x=>x.key===key); if(!p)return; try{ await api("/plans",{method:"POST",body:JSON.stringify({label:p.label,key:p.key,durationType:p.durationType,durationMinutes:p.durationMinutes,deviceCap:p.deviceCap,price:p.price,downKbps:p.downKbps||0,upKbps:p.upKbps||0,active:p.active===false})}); viewSellers(); }catch(e){ alert(e.message); } }
+async function togglePlan(key){ const p=adminPlans.find(x=>x.key===key); if(!p)return; try{ await api("/plans",{method:"POST",body:JSON.stringify({label:p.label,key:p.key,durationType:p.durationType,durationMinutes:p.durationMinutes,deviceCap:p.deviceCap,price:p.price,downKbps:p.downKbps||0,upKbps:p.upKbps||0,dataCapMB:p.dataCapMB||0,active:p.active===false})}); viewSellers(); }catch(e){ alert(e.message); } }
 async function delPlan(key){ if(!confirm('Delete package "'+key+'"?\nCodes already sold keep working - it just stops being offered to new buyers.'))return; try{ await api("/plans/"+encodeURIComponent(key),{method:"DELETE"}); viewSellers(); }catch(e){ alert(e.message); } }
 async function savePlan(){
   const err=document.getElementById("p-err");err.textContent="";
-  try{ await api("/plans",{method:"POST",body:JSON.stringify({label:document.getElementById("p-label").value,key:document.getElementById("p-key").value,durationType:document.getElementById("p-type").value,durationMinutes:document.getElementById("p-min").value,deviceCap:document.getElementById("p-dev").value,price:document.getElementById("p-price").value,downKbps:document.getElementById("p-down").value,upKbps:document.getElementById("p-up").value})}); viewSellers(); }catch(e){ err.textContent=e.message; }
+  try{ await api("/plans",{method:"POST",body:JSON.stringify({label:document.getElementById("p-label").value,key:document.getElementById("p-key").value,durationType:document.getElementById("p-type").value,durationMinutes:document.getElementById("p-min").value,deviceCap:document.getElementById("p-dev").value,price:document.getElementById("p-price").value,downKbps:document.getElementById("p-down").value,upKbps:document.getElementById("p-up").value,dataCapMB:Math.round((Number(document.getElementById("p-dataGB").value)||0)*1024)})}); viewSellers(); }catch(e){ err.textContent=e.message; }
 }
 
 // ---------- drawer ----------

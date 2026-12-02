@@ -39,6 +39,7 @@ const HotspotPlanSchema = new mongoose.Schema({
   // If speeds look swapped after testing, flip these two.
   downKbps: { type: Number, default: 0 },   // 0 = unlimited
   upKbps:   { type: Number, default: 0 },
+  dataCapMB: { type: Number, default: 0 },  // total data cap in MB (0 = unlimited)
 
   // ── Sale ───────────────────────────────────────────────────
   price:    { type: Number, default: 0 },

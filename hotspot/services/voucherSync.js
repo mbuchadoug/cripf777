@@ -174,7 +174,8 @@ async function resyncPending() {
       const id = await mt.addVoucherUser({
         code: v.code,
         profile: profileName,
-        limitUptimeMinutes: v.durationType === "uptime" ? v.durationMinutes : 0
+        limitUptimeMinutes: v.durationType === "uptime" ? v.durationMinutes : 0,
+        dataCapMB: v.dataCapMB || 0
       });
       v.rosUserId = id;
       v.syncedToRouter = true;
@@ -207,7 +208,8 @@ async function resyncPending() {
       await mt.ensureProfile({ name: acctProfile(a), sharedUsers: a.deviceCap, rateLimit: acctRate(a) });
       a.rosUserId = await mt.upsertAccountUser({
         username: a.username, password: a.password, profile: acctProfile(a),
-        limitUptimeMinutes: a.billing === "prepaid" ? a.timeAllowanceMin : 0
+        limitUptimeMinutes: a.billing === "prepaid" ? a.timeAllowanceMin : 0,
+        dataCapMB: a.dataCapMB || 0
       });
       a.syncedToRouter = true;
       a.lastSyncError = null;

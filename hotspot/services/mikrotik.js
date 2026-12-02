@@ -127,15 +127,30 @@ export async function ensureProfile({ name, sharedUsers, rateLimit }) {
 }
 
 // ── Add a voucher as a hotspot user. Returns the router id. ──
-export async function addVoucherUser({ code, profile, limitUptimeMinutes }) {
+export async function addVoucherUser({ code, profile, limitUptimeMinutes, dataCapMB }) {
   return withConn(async (api) => {
     const params = [`=name=${code}`, `=password=${code}`, `=profile=${profile}`];
     if (limitUptimeMinutes && limitUptimeMinutes > 0) {
       params.push(`=limit-uptime=${minutesToRos(limitUptimeMinutes)}`);
     }
+    if (dataCapMB && dataCapMB > 0) {
+      params.push(`=limit-bytes-total=${Math.round(dataCapMB * 1048576)}`); // MB → bytes
+    }
     await api.write("/ip/hotspot/user/add", params);
     const rows = await printAll(api, "/ip/hotspot/user/print");
     return rowId(byName(rows, code));
+  });
+}
+
+// ── Set/clear a user's TOTAL data cap (in MB; 0 = unlimited) on an existing user ──
+export async function setDataLimit(code, dataCapMB) {
+  return withConn(async (api) => {
+    const rows = await printAll(api, "/ip/hotspot/user/print");
+    const u = byName(rows, code);
+    if (!u) throw new MikrotikError(`user ${code} not on router`);
+    const bytes = dataCapMB && dataCapMB > 0 ? Math.round(dataCapMB * 1048576) : 0;
+    await api.write("/ip/hotspot/user/set", [`=.id=${rowId(u)}`, `=limit-bytes-total=${bytes}`]);
+    return true;
   });
 }
 
@@ -164,12 +179,13 @@ export async function setUserPassword(code, password) {
 // ── Create OR update a long-lived account user (username + chosen password) ──
 // limitUptimeMinutes 0 = no uptime cap (subscription accounts rely on the app's
 // validUntil instead). Always leaves the user enabled.
-export async function upsertAccountUser({ username, password, profile, limitUptimeMinutes }) {
+export async function upsertAccountUser({ username, password, profile, limitUptimeMinutes, dataCapMB }) {
   return withConn(async (api) => {
     const rows = await printAll(api, "/ip/hotspot/user/print");
     const u = byName(rows, username);
     const params = [`=password=${password}`, `=profile=${profile}`, "=disabled=no"];
     params.push(`=limit-uptime=${limitUptimeMinutes && limitUptimeMinutes > 0 ? minutesToRos(limitUptimeMinutes) : "0"}`);
+    params.push(`=limit-bytes-total=${dataCapMB && dataCapMB > 0 ? Math.round(dataCapMB * 1048576) : "0"}`);
     if (u) {
       await api.write("/ip/hotspot/user/set", [`=.id=${rowId(u)}`, ...params]);
       return rowId(u);

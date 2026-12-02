@@ -58,6 +58,7 @@ const HotspotAccountSchema = new mongoose.Schema({
   deviceCap: { type: Number, default: 2, min: 1 },
   downKbps:  { type: Number, default: 0 },              // 0 = unlimited
   upKbps:    { type: Number, default: 0 },
+  dataCapMB: { type: Number, default: 0 },              // total data cap in MB (0 = unlimited)
 
   // ── Billing ──
   price:    { type: Number, default: 0 },               // monthly / per-top-up / room price

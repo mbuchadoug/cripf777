@@ -33,6 +33,7 @@ const VoucherSchema = new mongoose.Schema({
   deviceCap:       { type: Number, default: 1 },
   downKbps:        { type: Number, default: 0 },
   upKbps:          { type: Number, default: 0 },
+  dataCapMB:       { type: Number, default: 0 },   // total data cap in MB (0 = unlimited)
 
   // ── Lifecycle ──────────────────────────────────────────────
   //   unused   → generated, never logged in

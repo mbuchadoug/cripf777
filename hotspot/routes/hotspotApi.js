@@ -46,7 +46,8 @@ async function ensureAccountOnRouter(a) {
     await mt.ensureProfile({ name: profileName, sharedUsers: a.deviceCap, rateLimit: rateLimitFrom(a.downKbps, a.upKbps) });
     a.rosUserId = await mt.upsertAccountUser({
       username: a.username, password: a.password, profile: profileName,
-      limitUptimeMinutes: a.billing === "prepaid" ? a.timeAllowanceMin : 0
+      limitUptimeMinutes: a.billing === "prepaid" ? a.timeAllowanceMin : 0,
+      dataCapMB: a.dataCapMB || 0
     });
     a.syncedToRouter = true; a.lastSyncError = null;
   } catch (err) { a.syncedToRouter = false; a.lastSyncError = err?.message; }
@@ -148,6 +149,7 @@ router.post("/plans", authRequired, ownerRequired, async (req, res) => {
       deviceCap: Math.max(1, Number(b.deviceCap || 1)),
       downKbps: Math.max(0, Number(b.downKbps || 0)),
       upKbps: Math.max(0, Number(b.upKbps || 0)),
+      dataCapMB: Math.max(0, Number(b.dataCapMB || 0)),
       price: Math.max(0, Number(b.price || 0)),
       currency: b.currency || "USD",
       active: b.active !== false,
@@ -196,6 +198,7 @@ router.post("/vouchers/generate", authRequired, async (req, res) => {
     const durationMinutes = Math.max(1, Number(b.durationMinutes || plan.durationMinutes));
     const downKbps = b.downKbps != null ? Math.max(0, Number(b.downKbps)) : plan.downKbps;
     const upKbps   = b.upKbps   != null ? Math.max(0, Number(b.upKbps))   : plan.upKbps;
+    const dataCapMB = b.dataCapMB != null ? Math.max(0, Number(b.dataCapMB)) : (plan.dataCapMB || 0);
     const rateLimit = (upKbps || downKbps) ? `${upKbps || 0}k/${downKbps || 0}k` : null;
 
     // A RouterOS profile is defined by its device cap + speed. If any of those
@@ -234,6 +237,7 @@ router.post("/vouchers/generate", authRequired, async (req, res) => {
         deviceCap: devices,
         downKbps,
         upKbps,
+        dataCapMB,
         batchId,
         createdBy: admin._id,
         createdByName: admin.displayName,
@@ -247,7 +251,8 @@ router.post("/vouchers/generate", authRequired, async (req, res) => {
         try {
           v.rosUserId = await mt.addVoucherUser({
             code, profile: profileName,
-            limitUptimeMinutes: plan.durationType === "uptime" ? durationMinutes : 0
+            limitUptimeMinutes: plan.durationType === "uptime" ? durationMinutes : 0,
+            dataCapMB
           });
           v.syncedToRouter = true;
         } catch (err) {
@@ -377,13 +382,14 @@ router.patch("/vouchers/:code", authRequired, adminRequired, async (req, res) =>
     const b = req.body || {};
     const plan = await HotspotPlan.findOne({ key: v.planKey });
 
-    const oldDev = v.deviceCap, oldDown = v.downKbps, oldUp = v.upKbps;
+    const oldDev = v.deviceCap, oldDown = v.downKbps, oldUp = v.upKbps, oldData = v.dataCapMB || 0;
     const durationChanged = b.durationMinutes != null && Number(b.durationMinutes) !== v.durationMinutes;
 
     if (b.durationMinutes != null) v.durationMinutes = Math.max(1, Number(b.durationMinutes));
     if (b.deviceCap != null) v.deviceCap = Math.min(20, Math.max(1, Number(b.deviceCap)));
     if (b.downKbps != null) v.downKbps = Math.max(0, Number(b.downKbps));
     if (b.upKbps != null) v.upKbps = Math.max(0, Number(b.upKbps));
+    if (b.dataCapMB != null) v.dataCapMB = Math.max(0, Number(b.dataCapMB));
     if (b.note != null) v.note = String(b.note);
     if (b.price != null) v.price = Math.max(0, Number(b.price));
 
@@ -405,6 +411,7 @@ router.patch("/vouchers/:code", authRequired, adminRequired, async (req, res) =>
           await mt.setUserProfile(v.code, profileName);
         }
         if (v.durationType === "uptime" && durationChanged) await mt.setUptimeLimit(v.code, v.durationMinutes);
+        if ((v.dataCapMB || 0) !== oldData) await mt.setDataLimit(v.code, v.dataCapMB || 0);
         if (v.status !== "disabled") await mt.setUserDisabled(v.code, false);
         v.syncedToRouter = true; v.lastSyncError = null;
       } catch (err) { v.syncedToRouter = false; v.lastSyncError = err?.message; }
@@ -584,6 +591,7 @@ router.post("/accounts", authRequired, adminRequired, async (req, res) => {
       billing, durationMinutes,
       deviceCap: Math.min(20, Math.max(1, Number(b.deviceCap || 2))),
       downKbps: Math.max(0, Number(b.downKbps || 0)), upKbps: Math.max(0, Number(b.upKbps || 0)),
+      dataCapMB: Math.max(0, Number(b.dataCapMB || 0)),
       price: Math.max(0, Number(b.price || 0)), currency: b.currency || "USD",
       createdByName: req.hsAdmin.displayName
     });
@@ -619,6 +627,7 @@ router.patch("/accounts/:id", authRequired, adminRequired, async (req, res) => {
     if (b.deviceCap != null) a.deviceCap = Math.min(20, Math.max(1, Number(b.deviceCap)));
     if (b.downKbps != null) a.downKbps = Math.max(0, Number(b.downKbps));
     if (b.upKbps != null) a.upKbps = Math.max(0, Number(b.upKbps));
+    if (b.dataCapMB != null) a.dataCapMB = Math.max(0, Number(b.dataCapMB));
     if (b.price != null) a.price = Math.max(0, Number(b.price));
     if (b.durationMinutes != null) a.durationMinutes = Math.max(1, Number(b.durationMinutes));
     if (b.password) a.password = String(b.password);
@@ -811,6 +820,7 @@ function shapeVoucher(v, full = false) {
     deviceCap: v.deviceCap,
     downKbps: v.downKbps || 0,
     upKbps: v.upKbps || 0,
+    dataCapMB: v.dataCapMB || 0,
     price: v.price,
     currency: v.currency,
     paymentMethod: v.paymentMethod,
@@ -842,6 +852,7 @@ function shapeAccount(a, full = false) {
     durationMinutes: a.durationMinutes,
     deviceCap: a.deviceCap,
     downKbps: a.downKbps || 0,
+    dataCapMB: a.dataCapMB || 0,
     upKbps: a.upKbps || 0,
     price: a.price,
     currency: a.currency,
