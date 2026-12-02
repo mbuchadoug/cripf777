@@ -531,13 +531,13 @@ function autoLoginUrl(loginBase, code) {
 // (including issuers) can build the join + auto-login QRs.
 router.get("/config", authRequired, async (req, res) => {
   const s = await HotspotSetting.get();
-  res.json({ wifiName: WIFI_NAME, loginBase: s.loginBase, joinSsid: s.joinSsid });
+  res.json({ wifiName: WIFI_NAME, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions });
 });
 
 router.get("/accounts/settings", authRequired, adminRequired, async (req, res) => {
   const s = await HotspotSetting.get();
   const accountCount = await HotspotAccount.countDocuments();
-  res.json({ maxAccounts: s.maxAccounts, accountCount, loginBase: s.loginBase, joinSsid: s.joinSsid });
+  res.json({ maxAccounts: s.maxAccounts, accountCount, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions });
 });
 
 router.patch("/accounts/settings", authRequired, ownerRequired, async (req, res) => {
@@ -545,9 +545,10 @@ router.patch("/accounts/settings", authRequired, ownerRequired, async (req, res)
   if (req.body?.maxAccounts != null) s.maxAccounts = Math.max(0, Number(req.body.maxAccounts));
   if (req.body?.loginBase != null) s.loginBase = String(req.body.loginBase).trim().replace(/\/+$/, "");
   if (req.body?.joinSsid != null) s.joinSsid = String(req.body.joinSsid).trim();
+  if (req.body?.receiptWifiOptions != null) s.receiptWifiOptions = String(req.body.receiptWifiOptions).trim();
   s.updatedAt = new Date();
   await s.save();
-  res.json({ maxAccounts: s.maxAccounts, loginBase: s.loginBase, joinSsid: s.joinSsid });
+  res.json({ maxAccounts: s.maxAccounts, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions });
 });
 
 router.get("/accounts", authRequired, adminRequired, async (req, res) => {

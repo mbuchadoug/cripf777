@@ -19,6 +19,9 @@ const HotspotSettingSchema = new mongoose.Schema({
   loginBase: { type: String, default: process.env.HOTSPOT_LOGIN_BASE || "http://192.168.88.1" },
   // joinSsid: the open network name the "scan to join" QR connects phones to.
   joinSsid:  { type: String, default: process.env.HOTSPOT_JOIN_SSID || "Central Cyber" },
+  // receiptWifiOptions: comma-separated WiFi names the admin can choose from when
+  // printing a receipt (the "Connect to …" line), e.g. "Central Cyber,Restaurant".
+  receiptWifiOptions: { type: String, default: process.env.HOTSPOT_RECEIPT_WIFIS || "Central Cyber,Restaurant" },
 
   updatedAt: { type: Date, default: Date.now }
 }, { strict: true });
