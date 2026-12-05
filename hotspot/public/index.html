@@ -303,7 +303,7 @@ function exportExcel(vs, filename){
     downloadBlob(new Blob([csv],{type:"text/csv;charset=utf-8"}), filename.replace(/\.xlsx$/,".csv"));
   }
 }
-const cardFromVoucher=v=>({ code:v.code, meta:dur(v.durationMinutes,v.durationType), price:v.price?("$"+v.price):"" });
+const cardFromVoucher=v=>({ code:v.code, meta:dur(v.durationMinutes,v.durationType)+(v.deviceCap?` · ${v.deviceCap} device${v.deviceCap>1?'s':''}`:''), price:v.price?("$"+v.price):"" });
 // Print branded tickets in an ISOLATED iframe so it never disturbs the app's own
 // print styles (the QR-slip print on the Generate page keeps working untouched).
 function printCodeCards(cards, opts){
@@ -381,7 +381,8 @@ function printThermal(vouchers, opts){
   if(!vouchers||!vouchers.length){ flash("Nothing to print"); return; }
   const wifi=esc(opts.wifi||RECEIPT_WIFI||JOIN_SSID||WIFI_NAME);
   const receipt=v=>{
-    const meta=dur(v.durationMinutes,v.durationType)+(v.price?" · $"+v.price:"");
+    const devs=v.deviceCap||1;
+    const meta=dur(v.durationMinutes,v.durationType)+" · "+devs+" device"+(devs>1?"s":"")+(v.price?" · $"+v.price:"");
     const qr=qrDataUrl(autoLoginUrl(v.code),420);   // high-res so it stays sharp on 203dpi
     return `<div class="rcpt">
       <div class="r-brand">CENTRAL CYBER <span class="r-w">WiFi</span></div>
@@ -608,7 +609,7 @@ function renderSlips(d){
       <div class="wifi">Connect to “${esc(wifi)}”</div>
       <div class="big">${esc(v.code)}</div>
       <div class="qr" id="qr${i}"></div>
-      <div class="terms">${dur(plan.durationMinutes,plan.durationType)}${v.price?' · $'+v.price:''}</div>
+      <div class="terms">${dur(plan.durationMinutes,plan.durationType)}${v.deviceCap?` · ${v.deviceCap} device${v.deviceCap>1?'s':''}`:''}${v.price?' · $'+v.price:''}</div>
       <div class="steps">On “${esc(wifi)}”? <b>Scan to log in</b>.<br>Not connected? Join “${esc(wifi)}”, then type the code.</div>
     </div>`).join("");
   d.vouchers.forEach((v,i)=>{ try{ const qel=document.getElementById("qr"+i); if(qel && typeof QRCode!=="undefined") new QRCode(qel,{text:autoLoginUrl(v.code),width:104,height:104,colorDark:"#0e5140"});}catch{} });
