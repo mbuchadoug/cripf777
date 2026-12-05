@@ -70,6 +70,21 @@ const VoucherSchema = new mongoose.Schema({
   bytesOut:     { type: Number, default: 0 },
   devices:      { type: [DeviceSchema], default: [] },
 
+  // ── Fair-use / data control (additive; off unless fair-use is enabled) ──
+  //   exemptFromLimit → never auto-throttle or flag this code (VIPs, etc.)
+  //   throttled       → currently speed-limited (auto or manual)
+  //   throttleReason  → "manual" | "fair-use: too fast" | "fair-use: data cap"
+  //   flagged         → heavy user, surfaced for review
+  //   usageBaseBytes  → meter zero-point; data "used" = total bytes - this
+  //   rateCheck*      → last burst-rate sample (bytes + time)
+  exemptFromLimit: { type: Boolean, default: false },
+  throttled:       { type: Boolean, default: false },
+  throttleReason:  { type: String,  default: "" },
+  flagged:         { type: Boolean, default: false },
+  usageBaseBytes:  { type: Number,  default: 0 },
+  rateCheckBytes:  { type: Number,  default: 0 },
+  rateCheckAt:     { type: Date,    default: null },
+
   // ── Router link ────────────────────────────────────────────
   rosUserId:       { type: String, default: null },   // the *XX id on the MikroTik
   syncedToRouter:  { type: Boolean, default: false, index: true },

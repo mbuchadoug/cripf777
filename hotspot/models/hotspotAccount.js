@@ -74,6 +74,17 @@ const HotspotAccountSchema = new mongoose.Schema({
   // ── Usage (filled by the sync loop) ──
   bytesIn:  { type: Number, default: 0 },
   bytesOut: { type: Number, default: 0 },
+
+  // ── Fair-use / data control (additive; off unless fair-use is enabled) ──
+  // Same meaning as on vouchers. usageBaseBytes is re-zeroed on check-in so a
+  // room's data counts per stay. Rooms/staff are the ones we most want to cap.
+  exemptFromLimit: { type: Boolean, default: false },
+  throttled:       { type: Boolean, default: false },
+  throttleReason:  { type: String,  default: "" },
+  flagged:         { type: Boolean, default: false },
+  usageBaseBytes:  { type: Number,  default: 0 },
+  rateCheckBytes:  { type: Number,  default: 0 },
+  rateCheckAt:     { type: Date,    default: null },
   firstUsedAt: { type: Date, default: null },
   lastSeenAt:  { type: Date, default: null },
   devices: { type: [DeviceSchema], default: [] },

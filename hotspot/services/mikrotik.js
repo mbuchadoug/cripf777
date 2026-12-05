@@ -165,6 +165,24 @@ export async function setUserProfile(code, profile) {
   });
 }
 
+// ── Fair-use throttle: move a user onto a slow, shared profile - takes effect
+// live. We kick the session so RouterOS re-applies the new profile; the
+// mac-cookie logs the phone straight back in (no re-typing), now slowed. ──
+export async function throttleUser(code, { downKbps, upKbps, deviceCap } = {}) {
+  const name = `thr_d${deviceCap || 1}_${downKbps || 0}_${upKbps || 0}`;
+  await ensureProfile({ name, sharedUsers: deviceCap || 1, rateLimit: `${upKbps || 0}k/${downKbps || 0}k` });
+  await setUserProfile(code, name);
+  await kick(code);
+  return name;
+}
+
+// ── Undo a throttle: move a user back to their normal profile, live. ──
+export async function restoreUserProfile(code, profileName) {
+  await setUserProfile(code, profileName);
+  await kick(code);
+  return true;
+}
+
 // ── Change a hotspot user's password (used when an account password is reset) ──
 export async function setUserPassword(code, password) {
   return withConn(async (api) => {

@@ -384,6 +384,7 @@ router.patch("/vouchers/:code", authRequired, adminRequired, async (req, res) =>
     if (!v) return res.status(404).json({ error: "Voucher not found" });
     const b = req.body || {};
     const plan = await HotspotPlan.findOne({ key: v.planKey });
+    const S = await HotspotSetting.get();
 
     const oldDev = v.deviceCap, oldDown = v.downKbps, oldUp = v.upKbps, oldData = v.dataCapMB || 0;
     const durationChanged = b.durationMinutes != null && Number(b.durationMinutes) !== v.durationMinutes;
@@ -395,6 +396,24 @@ router.patch("/vouchers/:code", authRequired, adminRequired, async (req, res) =>
     if (b.dataCapMB != null) v.dataCapMB = Math.max(0, Number(b.dataCapMB));
     if (b.note != null) v.note = String(b.note);
     if (b.price != null) v.price = Math.max(0, Number(b.price));
+
+    // ── Fair-use: manual throttle + exempt (additive) ──
+    const normalProfile = plan ? voucherProfileName(plan, v.deviceCap, v.downKbps, v.upKbps) : null;
+    let throttleAction = null;  // "on" | "off" → applied to the router below
+    if (b.exemptFromLimit != null) {
+      v.exemptFromLimit = !!b.exemptFromLimit;
+      if (v.exemptFromLimit && v.throttled) throttleAction = "off";   // exempt clears any throttle
+    }
+    if (b.throttled != null && !v.exemptFromLimit) {
+      if (!!b.throttled && !v.throttled) throttleAction = "on";
+      else if (!b.throttled && v.throttled) throttleAction = "off";
+    }
+    if (throttleAction === "on") { v.throttled = true; v.throttleReason = "manual"; v.flagged = true; }
+    if (throttleAction === "off") {
+      v.throttled = false; v.throttleReason = ""; v.flagged = false;
+      const base = (v.bytesIn || 0) + (v.bytesOut || 0);   // zero the meter so it won't instantly re-trip
+      v.usageBaseBytes = base; v.rateCheckBytes = base; v.rateCheckAt = new Date();
+    }
 
     // Clock window follows the new duration once the voucher has started.
     if (v.durationType === "clock" && durationChanged && v.firstUsedAt) {
@@ -408,13 +427,17 @@ router.patch("/vouchers/:code", authRequired, adminRequired, async (req, res) =>
     if (mt.isConfigured()) {
       try {
         const capsChanged = v.deviceCap !== oldDev || v.downKbps !== oldDown || v.upKbps !== oldUp;
-        if (plan && capsChanged) {
+        // Skip the normal-profile write while throttled, so a caps edit doesn't
+        // silently lift the throttle. The throttle profile stays until removed.
+        if (plan && capsChanged && !v.throttled) {
           const profileName = voucherProfileName(plan, v.deviceCap, v.downKbps, v.upKbps);
           await mt.ensureProfile({ name: profileName, sharedUsers: v.deviceCap, rateLimit: rateLimitFrom(v.downKbps, v.upKbps) });
           await mt.setUserProfile(v.code, profileName);
         }
         if (v.durationType === "uptime" && durationChanged) await mt.setUptimeLimit(v.code, v.durationMinutes);
         if ((v.dataCapMB || 0) !== oldData) await mt.setDataLimit(v.code, v.dataCapMB || 0);
+        if (throttleAction === "on") await mt.throttleUser(v.code, { downKbps: S.throttleDownKbps, upKbps: S.throttleUpKbps, deviceCap: v.deviceCap });
+        if (throttleAction === "off" && normalProfile) await mt.restoreUserProfile(v.code, normalProfile);
         if (v.status !== "disabled") await mt.setUserDisabled(v.code, false);
         v.syncedToRouter = true; v.lastSyncError = null;
       } catch (err) { v.syncedToRouter = false; v.lastSyncError = err?.message; }
@@ -537,21 +560,71 @@ router.get("/config", authRequired, async (req, res) => {
   res.json({ wifiName: WIFI_NAME, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions });
 });
 
+function fairUseView(s) {
+  return {
+    fairUseEnabled: s.fairUseEnabled, fairUseVolumeMB: s.fairUseVolumeMB,
+    fairUseBurstMBMin: s.fairUseBurstMBMin, throttleDownKbps: s.throttleDownKbps,
+    throttleUpKbps: s.throttleUpKbps, dataBudgetGB: s.dataBudgetGB
+  };
+}
+
 router.get("/accounts/settings", authRequired, adminRequired, async (req, res) => {
   const s = await HotspotSetting.get();
   const accountCount = await HotspotAccount.countDocuments();
-  res.json({ maxAccounts: s.maxAccounts, accountCount, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions });
+  res.json({ maxAccounts: s.maxAccounts, accountCount, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions, ...fairUseView(s) });
 });
 
 router.patch("/accounts/settings", authRequired, ownerRequired, async (req, res) => {
   const s = await HotspotSetting.get();
-  if (req.body?.maxAccounts != null) s.maxAccounts = Math.max(0, Number(req.body.maxAccounts));
-  if (req.body?.loginBase != null) s.loginBase = String(req.body.loginBase).trim().replace(/\/+$/, "");
-  if (req.body?.joinSsid != null) s.joinSsid = String(req.body.joinSsid).trim();
-  if (req.body?.receiptWifiOptions != null) s.receiptWifiOptions = String(req.body.receiptWifiOptions).trim();
+  const b = req.body || {};
+  if (b.maxAccounts != null) s.maxAccounts = Math.max(0, Number(b.maxAccounts));
+  if (b.loginBase != null) s.loginBase = String(b.loginBase).trim().replace(/\/+$/, "");
+  if (b.joinSsid != null) s.joinSsid = String(b.joinSsid).trim();
+  if (b.receiptWifiOptions != null) s.receiptWifiOptions = String(b.receiptWifiOptions).trim();
+  // Fair-use knobs
+  if (b.fairUseEnabled != null) s.fairUseEnabled = !!b.fairUseEnabled;
+  if (b.fairUseVolumeMB != null) s.fairUseVolumeMB = Math.max(0, Number(b.fairUseVolumeMB));
+  if (b.fairUseBurstMBMin != null) s.fairUseBurstMBMin = Math.max(0, Number(b.fairUseBurstMBMin));
+  if (b.throttleDownKbps != null) s.throttleDownKbps = Math.max(0, Number(b.throttleDownKbps));
+  if (b.throttleUpKbps != null) s.throttleUpKbps = Math.max(0, Number(b.throttleUpKbps));
+  if (b.dataBudgetGB != null) s.dataBudgetGB = Math.max(0, Number(b.dataBudgetGB));
   s.updatedAt = new Date();
   await s.save();
-  res.json({ maxAccounts: s.maxAccounts, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions });
+  res.json({ maxAccounts: s.maxAccounts, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions, ...fairUseView(s) });
+});
+
+// ── Data dashboard: budget gauge + biggest consumers + flagged list ──
+// NOTE on counting: the router's byte counters are cumulative since each user was
+// (re)created, and reset when a voucher/account is recreated. This is a live
+// "data on the system now" view, not a to-the-byte monthly bill - good enough to
+// watch the ~1 TB budget and spot heavy users. For a hard monthly reset, recreate
+// users at month start (or ask and I can add a scheduled snapshot).
+router.get("/data/overview", authRequired, adminRequired, async (req, res) => {
+  try {
+    const s = await HotspotSetting.get();
+    const vs = await Voucher.find({}, "code note price bytesIn bytesOut usageBaseBytes throttled flagged exemptFromLimit throttleReason deviceCap status").lean();
+    const accs = await HotspotAccount.find({}, "username displayName type price bytesIn bytesOut usageBaseBytes throttled flagged exemptFromLimit throttleReason deviceCap status").lean();
+    const vMB = (v) => Math.round(((v.bytesIn || 0) + (v.bytesOut || 0)) / 1048576);
+    const aMB = (a) => Math.round((((a.bytesIn || 0) + (a.bytesOut || 0)) - (a.usageBaseBytes || 0)) / 1048576);
+    const totalBytes =
+      vs.reduce((t, v) => t + (v.bytesIn || 0) + (v.bytesOut || 0), 0) +
+      accs.reduce((t, a) => t + (a.bytesIn || 0) + (a.bytesOut || 0), 0);
+    const list = [
+      ...vs.map((v) => ({ kind: "voucher", id: v.code, label: v.note ? `${v.code} · ${v.note}` : v.code, mb: vMB(v), free: (v.price || 0) === 0, throttled: !!v.throttled, flagged: !!v.flagged, exempt: !!v.exemptFromLimit, reason: v.throttleReason || "" })),
+      ...accs.map((a) => ({ kind: "account", id: String(a._id), label: a.displayName || a.username, sub: a.type, mb: aMB(a), free: (a.price || 0) === 0, throttled: !!a.throttled, flagged: !!a.flagged, exempt: !!a.exemptFromLimit, reason: a.throttleReason || "" }))
+    ].filter((x) => x.mb > 0).sort((x, y) => y.mb - x.mb);
+    res.json({
+      budgetGB: s.dataBudgetGB,
+      usedGB: Math.round((totalBytes / 1073741824) * 100) / 100,
+      fairUse: fairUseView(s),
+      top: list.slice(0, 25),
+      flaggedCount: list.filter((x) => x.flagged || x.throttled).length,
+      throttledCount: list.filter((x) => x.throttled).length
+    });
+  } catch (err) {
+    console.error("[hotspot data overview]", err);
+    res.status(500).json({ error: "Could not load data overview" });
+  }
 });
 
 router.get("/accounts", authRequired, adminRequired, async (req, res) => {
@@ -623,6 +696,7 @@ router.patch("/accounts/:id", authRequired, adminRequired, async (req, res) => {
     const a = await HotspotAccount.findById(req.params.id);
     if (!a) return res.status(404).json({ error: "Account not found" });
     const b = req.body || {};
+    const S = await HotspotSetting.get();
 
     if (b.displayName != null) a.displayName = String(b.displayName);
     if (b.phone != null) a.phone = String(b.phone);
@@ -640,12 +714,33 @@ router.patch("/accounts/:id", authRequired, adminRequired, async (req, res) => {
     let statusChange = null;
     if (b.status && ["active", "suspended", "expired"].includes(b.status)) { a.status = b.status; statusChange = b.status; }
 
+    // ── Fair-use: manual throttle + exempt (additive) ──
+    let throttleAction = null;
+    if (b.exemptFromLimit != null) {
+      a.exemptFromLimit = !!b.exemptFromLimit;
+      if (a.exemptFromLimit && a.throttled) throttleAction = "off";
+    }
+    if (b.throttled != null && !a.exemptFromLimit) {
+      if (!!b.throttled && !a.throttled) throttleAction = "on";
+      else if (!b.throttled && a.throttled) throttleAction = "off";
+    }
+    if (throttleAction === "on") { a.throttled = true; a.throttleReason = "manual"; a.flagged = true; }
+    if (throttleAction === "off") {
+      a.throttled = false; a.throttleReason = ""; a.flagged = false;
+      const base = (a.bytesIn || 0) + (a.bytesOut || 0);
+      a.usageBaseBytes = base; a.rateCheckBytes = base; a.rateCheckAt = new Date();
+    }
+
     await ensureAccountOnRouter(a);
     if (mt.isConfigured()) {
       try {
         if (b.password) await mt.setUserPassword(a.username, a.password);
         if (statusChange === "suspended") { await mt.setUserDisabled(a.username, true); await mt.kick(a.username); }
         if (statusChange === "active") await mt.setUserDisabled(a.username, false);
+        // ensureAccountOnRouter reset the profile to normal; re-apply the throttle
+        // if this account is (still) throttled, or lift it cleanly if just removed.
+        if (a.throttled) await mt.throttleUser(a.username, { downKbps: S.throttleDownKbps, upKbps: S.throttleUpKbps, deviceCap: a.deviceCap });
+        else if (throttleAction === "off") await mt.restoreUserProfile(a.username, accountProfileName(a));
       } catch (err) { a.lastSyncError = err?.message; }
     }
     await a.save();
@@ -836,6 +931,11 @@ function shapeVoucher(v, full = false) {
     validUntil: v.validUntil,
     uptimeUsedMin: Math.floor((v.uptimeUsedSec || 0) / 60),
     deviceCount: v.devices?.length || 0,
+    dataUsedMB: Math.round(((v.bytesIn || 0) + (v.bytesOut || 0)) / 1048576),
+    throttled: v.throttled || false,
+    flagged: v.flagged || false,
+    exemptFromLimit: v.exemptFromLimit || false,
+    throttleReason: v.throttleReason || "",
     syncedToRouter: v.syncedToRouter,
     batchId: v.batchId
   };
@@ -866,6 +966,11 @@ function shapeAccount(a, full = false) {
     uptimeUsedMin: Math.floor((a.uptimeUsedSec || 0) / 60),
     remainingMinutes: acctRemainingMin(a),
     deviceCount: a.devices?.length || 0,
+    dataUsedMB: Math.round((((a.bytesIn || 0) + (a.bytesOut || 0)) - (a.usageBaseBytes || 0)) / 1048576),
+    throttled: a.throttled || false,
+    flagged: a.flagged || false,
+    exemptFromLimit: a.exemptFromLimit || false,
+    throttleReason: a.throttleReason || "",
     lastSeenAt: a.lastSeenAt,
     firstUsedAt: a.firstUsedAt || null,
     roomPackage: a.roomPackage || "",
@@ -883,7 +988,8 @@ function shapeAccount(a, full = false) {
 // 🏨 LODGE ROOMS  - monitoring, audit, check-in/out (room accounts: room1, room2…)
 // ============================================================
 const ROOM_ONLINE_MS = 6 * 60 * 1000;   // a device seen within 6 min counts as "online now"
-function roomNumber(username) { const m = /^room(\d+)$/.exec(String(username || "")); return m ? Number(m[1]) : null; }
+// Room accounts are named r1..r11 (older installs used room1..room11); match both.
+function roomNumber(username) { const m = /^r(?:oom)?(\d+)$/.exec(String(username || "")); return m ? Number(m[1]) : null; }
 function roomView(a) {
   const now = Date.now();
   const devs = a.devices || [];
@@ -899,7 +1005,7 @@ function roomView(a) {
 // List all rooms with live status + an accounting summary.
 router.get("/rooms", authRequired, adminRequired, async (req, res) => {
   try {
-    const rows = await HotspotAccount.find({ username: /^room\d+$/ }).lean();
+    const rows = await HotspotAccount.find({ username: /^r(oom)?\d+$/ }).lean();
     rows.sort((x, y) => (roomNumber(x.username) || 0) - (roomNumber(y.username) || 0));
     const rooms = rows.map(roomView);
     const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
@@ -939,8 +1045,12 @@ router.post("/rooms/:id/checkin", authRequired, adminRequired, async (req, res) 
     if (b.price != null) a.price = Math.max(0, Number(b.price));
     if (b.deviceCap != null) a.deviceCap = Math.min(20, Math.max(1, Number(b.deviceCap)));
     if (b.validUntil) a.validUntil = new Date(b.validUntil);
-    // fresh stay → clear the previous guest's audit + usage
+    // fresh stay → clear the previous guest's audit + usage, and reset fair-use so
+    // the room's data budget counts per stay (zero the meter at the current total).
     a.devices = []; a.firstUsedAt = null; a.lastSeenAt = null; a.uptimeUsedSec = 0;
+    a.throttled = false; a.throttleReason = ""; a.flagged = false;
+    a.usageBaseBytes = (a.bytesIn || 0) + (a.bytesOut || 0);
+    a.rateCheckBytes = a.usageBaseBytes; a.rateCheckAt = null;
     a.checkInAt = new Date();
     a.status = "active";
     await ensureAccountOnRouter(a);

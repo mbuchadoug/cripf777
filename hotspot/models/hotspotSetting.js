@@ -23,6 +23,17 @@ const HotspotSettingSchema = new mongoose.Schema({
   // printing a receipt (the "Connect to …" line), e.g. "Central Cyber,Restaurant".
   receiptWifiOptions: { type: String, default: process.env.HOTSPOT_RECEIPT_WIFIS || "Central Cyber,Restaurant" },
 
+  // ── Fair-use data control ──
+  // Protects the monthly data budget (Starlink ~1 TB/month) by SLOWING heavy
+  // users instead of cutting them off. All off-by-default-safe: with fairUseEnabled
+  // false nothing auto-changes, and the two thresholds at 0 each disable that rule.
+  fairUseEnabled:    { type: Boolean, default: false },  // master switch for AUTO throttling
+  fairUseVolumeMB:   { type: Number,  default: 3072 },   // auto-slow after this much data per code/stay (0 = off)
+  fairUseBurstMBMin: { type: Number,  default: 300 },    // auto-slow if pulling faster than this MB/minute (0 = off)
+  throttleDownKbps:  { type: Number,  default: 1024 },   // the slow speed applied when throttled (down)
+  throttleUpKbps:    { type: Number,  default: 512 },    // the slow speed applied when throttled (up)
+  dataBudgetGB:      { type: Number,  default: 1024 },   // monthly budget shown on the Data dashboard (1 TB)
+
   updatedAt: { type: Date, default: Date.now }
 }, { strict: true });
 

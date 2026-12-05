@@ -39,9 +39,13 @@ async function run() {
   await mongoose.connect(process.env.MONGODB_URI || process.env.MONGO_URI || "mongodb://127.0.0.1:27017/cripfcnt");
   let created = 0, skipped = 0;
   for (const r of ROOMS) {
-    const username = "room" + r.n;
+    // Login name is r1..r11 (shown on posters as R1..R11). It looks like a normal
+    // WiFi login, not "Room N", but displayName/unit stay "Room N" so check-ins and
+    // the Rooms screen still track by room. (Older installs used room1..room11 - run
+    // rename-rooms.js once to migrate those.)
+    const username = "r" + r.n;
     const existing = await HotspotAccount.findOne({ username });
-    if (existing) { console.log(`= room${r.n}: already exists, left untouched`); skipped++; continue; }
+    if (existing) { console.log(`= r${r.n}: already exists, left untouched`); skipped++; continue; }
     await HotspotAccount.create({
       username,
       password: r.password,
@@ -59,7 +63,7 @@ async function run() {
       syncedToRouter: false,       // the app's sync loop pushes it to the router
       createdByName: "seed-rooms"
     });
-    console.log(`+ room${r.n}: created (code ${r.password})`);
+    console.log(`+ r${r.n}: created (code ${r.password})`);
     created++;
   }
   console.log(`\nDone. ${created} created, ${skipped} already existed.`);

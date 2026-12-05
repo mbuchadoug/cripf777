@@ -244,6 +244,7 @@ const NAV = [
   {id:"live",      label:"Live",      ic:"◉", admin:true},
   {id:"devices",   label:"Devices",   ic:"▣", admin:true},
   {id:"reports",   label:"Reports",   ic:"◱", admin:true},
+  {id:"data",      label:"Data",      ic:"⤓", admin:true},
   {id:"sellers",   label:"Admins",    ic:"☺", owner:true},
 ];
 
@@ -469,7 +470,7 @@ function go(v){
   document.querySelectorAll(".navitem,.tabitem").forEach(b=>b.classList.toggle("active",b.dataset.v===v));
   const n=NAV.find(x=>x.id===v);
   document.getElementById("page-title").textContent=n?n.label:v;
-  ({dashboard:viewDashboard,generate:viewGenerate,vouchers:viewVouchers,accounts:viewAccounts,rooms:viewRooms,live:viewLive,devices:viewDevices,reports:viewReports,sellers:viewSellers}[v]||viewDashboard)();
+  ({dashboard:viewDashboard,generate:viewGenerate,vouchers:viewVouchers,accounts:viewAccounts,rooms:viewRooms,live:viewLive,devices:viewDevices,reports:viewReports,data:viewData,sellers:viewSellers}[v]||viewDashboard)();
 }
 const mount=html=>document.getElementById("view").innerHTML=html;
 
@@ -646,7 +647,7 @@ async function loadVouchers(){
     document.getElementById("v-list").innerHTML=`<div class="tablewrap"><table>
       <thead><tr><th>Code</th><th>Plan</th><th>Status</th><th>Made by</th><th>When</th><th>Used by</th></tr></thead>
       <tbody>${d.vouchers.map(v=>`<tr style="cursor:pointer" onclick="openVoucher('${v.code}')">
-        <td data-label="Code" class="code-cell">${esc(v.code)}</td>
+        <td data-label="Code" class="code-cell">${esc(v.code)}${v.throttled?' <span class="tag t-expired" style="font-size:9px;padding:1px 5px">slow</span>':(v.flagged?' <span class="tag" style="font-size:9px;padding:1px 5px;background:#fff3cd;color:#8a6d00">flag</span>':'')}</td>
         <td data-label="Plan">${esc(v.planLabel||"")}</td>
         <td data-label="Status"><span class="tag t-${v.status}">${v.status}</span></td>
         <td data-label="Made by">${esc(v.createdByName||"")}</td>
@@ -678,6 +679,8 @@ async function openVoucher(code){
         <div class="kv"><span class="k">Made on</span><span>${fmtDate(v.createdAt)}</span></div>
         <div class="kv"><span class="k">First used</span><span>${fmtDate(v.firstUsedAt)}</span></div>
         <div class="kv"><span class="k">Used time</span><span>${v.uptimeUsedMin} min</span></div>
+        <div class="kv"><span class="k">Data used</span><span>${fmtData(v.dataUsedMB||0)} ${v.throttled?'<span class="tag t-expired">slowed</span>':''}${(v.flagged&&!v.throttled)?'<span class="tag" style="background:#fff3cd;color:#8a6d00">flagged</span>':''}${v.exemptFromLimit?'<span class="tag" style="background:#e7f0ff;color:#2457b5">exempt</span>':''}</span></div>
+        ${v.throttled&&v.throttleReason?`<div class="kv"><span class="k">Slowed</span><span class="muted" style="font-size:12px">${esc(v.throttleReason)}</span></div>`:""}
         ${v.validUntil?`<div class="kv"><span class="k">Valid until</span><span>${fmtDate(v.validUntil)}</span></div>`:""}
         <div class="kv"><span class="k">Sold for</span><span>${v.price} ${v.currency} · ${v.paymentMethod}</span></div>
         ${v.note?`<div class="kv"><span class="k">Note</span><span>${esc(v.note)}</span></div>`:""}
@@ -707,6 +710,10 @@ async function openVoucher(code){
         <button class="btn btn-pine" onclick="extendV('${v.code}')">Add time</button>
         ${v.status==="disabled"?`<button class="btn btn-ghost" onclick="enableV('${v.code}')">Turn back on</button>`:`<button class="btn btn-ghost" onclick="disableV('${v.code}')">Turn off</button>`}
       </div>
+      ${["owner","admin"].includes(ME.role)?`<div class="grid noprint" style="grid-template-columns:1fr 1fr;margin-top:10px;gap:10px">
+        ${v.exemptFromLimit?'<button class="btn btn-ghost" disabled style="opacity:.5">Speed (exempt)</button>':(v.throttled?`<button class="btn btn-ghost" onclick="setLimitDrawer('voucher','${v.code}','throttled',false)">Restore full speed</button>`:`<button class="btn btn-ghost" onclick="setLimitDrawer('voucher','${v.code}','throttled',true)">Slow down now</button>`)}
+        <button class="btn btn-ghost" onclick="setLimitDrawer('voucher','${v.code}','exemptFromLimit',${v.exemptFromLimit?'false':'true'})">${v.exemptFromLimit?'Remove exempt':'Exempt from limits'}</button>
+      </div>`:""}
       ${ME.role==="owner"?`<button class="btn btn-ghost btn-block noprint" style="margin-top:10px;color:var(--danger);border-color:#f0cfcd" onclick="deleteV('${v.code}')">Delete permanently</button>`:""}`;
   }catch(e){ document.getElementById("dr-body").innerHTML=`<div class="card">${esc(e.message)}</div>`; }
 }
@@ -1004,7 +1011,7 @@ async function loadAccounts(){
     el.innerHTML=accounts.length?`<div class="tablewrap"><table>
       <thead><tr><th>Name</th><th>Username</th><th>Type</th><th>Status</th><th>Left</th><th>Speed</th><th>Devices</th></tr></thead>
       <tbody>${accounts.map(a=>`<tr style="cursor:pointer" onclick="openAccount('${a.id}')">
-        <td data-label="Name">${esc(a.displayName)}${a.unit?` <span class="muted">· ${esc(a.unit)}</span>`:''}</td>
+        <td data-label="Name">${esc(a.displayName)}${a.unit?` <span class="muted">· ${esc(a.unit)}</span>`:''}${a.throttled?' <span class="tag t-expired" style="font-size:9px;padding:1px 5px">slow</span>':(a.flagged?' <span class="tag" style="font-size:9px;padding:1px 5px;background:#fff3cd;color:#8a6d00">flag</span>':'')}${a.exemptFromLimit?' <span class="tag" style="font-size:9px;padding:1px 5px;background:#e7f0ff;color:#2457b5">exempt</span>':''}</td>
         <td data-label="Username" class="mono">${esc(a.username)}</td>
         <td data-label="Type">${esc(a.type)}<span class="muted" style="font-size:11px"> · ${a.billing==='subscription'?'monthly':'prepaid'}</span></td>
         <td data-label="Status"><span class="tag t-${a.status==='active'?'active':a.status==='expired'?'expired':'disabled'}">${a.status}</span></td>
@@ -1064,6 +1071,8 @@ async function openAccount(id){
         ${a.unit?`<div class="kv"><span class="k">Unit</span><span>${esc(a.unit)}</span></div>`:""}
         <div class="kv"><span class="k">Devices used</span><span>${a.deviceCount} / ${a.deviceCap}</span></div>
         <div class="kv"><span class="k">Speed</span><span>↓${a.downKbps?mbpsTxt(a.downKbps):'∞'} ↑${a.upKbps?mbpsTxt(a.upKbps):'∞'}</span></div>
+        <div class="kv"><span class="k">Data used</span><span>${fmtData(a.dataUsedMB||0)} ${a.throttled?'<span class="tag t-expired">slowed</span>':''}${(a.flagged&&!a.throttled)?'<span class="tag" style="background:#fff3cd;color:#8a6d00">flagged</span>':''}${a.exemptFromLimit?'<span class="tag" style="background:#e7f0ff;color:#2457b5">exempt</span>':''}</span></div>
+        ${a.throttled&&a.throttleReason?`<div class="kv"><span class="k">Slowed</span><span class="muted" style="font-size:12px">${esc(a.throttleReason)}</span></div>`:""}
         ${a.validUntil?`<div class="kv"><span class="k">Valid until</span><span>${fmtDate(a.validUntil)}</span></div>`:""}
         <div class="kv"><span class="k">Price</span><span>${a.price} ${a.currency}</span></div>
         <div class="kv"><span class="k">Created</span><span>${fmtDate(a.createdAt)} · ${esc(a.createdByName||"")}</span></div>
@@ -1094,6 +1103,15 @@ async function openAccount(id){
         <button class="btn btn-pine btn-block" style="margin-top:12px" onclick="topupAccount('${a.id}')">Apply top-up</button>
       </div>
 
+      <div class="card noprint" style="margin-top:12px">
+        <h2 style="font-size:15px;margin-bottom:8px">Data limits</h2>
+        <p class="muted" style="font-size:12px;margin:-2px 0 10px">Slow this account down to protect the data budget, or exempt it so fair-use never touches it. Handy for non-paying staff vs. VIPs.</p>
+        <div class="grid" style="grid-template-columns:1fr 1fr;gap:10px">
+          ${a.exemptFromLimit?'<button class="btn btn-ghost" disabled style="opacity:.5">Speed (exempt)</button>':(a.throttled?`<button class="btn btn-ghost" onclick="setLimitDrawer('account','${a.id}','throttled',false)">Restore full speed</button>`:`<button class="btn btn-ghost" onclick="setLimitDrawer('account','${a.id}','throttled',true)">Slow down now</button>`)}
+          <button class="btn btn-ghost" onclick="setLimitDrawer('account','${a.id}','exemptFromLimit',${a.exemptFromLimit?'false':'true'})">${a.exemptFromLimit?'Remove exempt':'Exempt from limits'}</button>
+        </div>
+      </div>
+
       ${ME.role==="owner"?`<button class="btn btn-ghost btn-block noprint" style="margin-top:12px;color:var(--danger);border-color:#f0cfcd" onclick="deleteAccount('${a.id}')">Delete account</button>`:""}`;
   }catch(e){ document.getElementById("dr-body").innerHTML=`<div class="card">${esc(e.message)}</div>`; }
 }
@@ -1111,6 +1129,87 @@ async function topupAccount(id){
   try{ await api("/accounts/"+id+"/topup",{method:"POST",body:JSON.stringify({minutes:mins,method})}); openAccount(id); loadAccounts(); }catch(e){alert(e.message);}
 }
 async function deleteAccount(id){ if(!confirm("Delete this account for good?"))return; try{ await api("/accounts/"+id,{method:"DELETE"}); closeDrawer(); loadAccounts(); }catch(e){alert(e.message);} }
+
+// ---------- Data (budget + fair-use + biggest users) ----------
+function fmtData(mb){ mb=Number(mb||0); return mb>=1024 ? (mb/1024).toFixed(2)+" GB" : mb+" MB"; }
+async function setLimit(kind,id,field,val){
+  try{
+    const path = kind==="voucher" ? "/vouchers/"+encodeURIComponent(id) : "/accounts/"+encodeURIComponent(id);
+    await api(path,{method:"PATCH",body:JSON.stringify({[field]:val})});
+    viewData();
+  }catch(e){ alert(e.message); }
+}
+// Same toggle but called from a voucher/account drawer: refresh the drawer + its list.
+async function setLimitDrawer(kind,id,field,val){
+  try{
+    const path = kind==="voucher" ? "/vouchers/"+encodeURIComponent(id) : "/accounts/"+encodeURIComponent(id);
+    await api(path,{method:"PATCH",body:JSON.stringify({[field]:val})});
+    if(kind==="voucher"){ openVoucher(id); if(curView==="vouchers")loadVouchers(); }
+    else { openAccount(id); if(curView==="accounts")viewAccounts(); }
+  }catch(e){ alert(e.message); }
+}
+async function saveFairUse(){
+  const g=id=>document.getElementById(id);
+  const body={
+    fairUseEnabled: g("fu-en").value==="1",
+    fairUseVolumeMB: Math.round(Number(g("fu-vol").value||0)*1024),
+    fairUseBurstMBMin: Number(g("fu-burst").value||0),
+    throttleDownKbps: Math.round(Number(g("fu-down").value||0)*1000),
+    throttleUpKbps: Math.round(Number(g("fu-up").value||0)*1000),
+    dataBudgetGB: Number(g("fu-budget").value||1024)
+  };
+  try{ await api("/accounts/settings",{method:"PATCH",body:JSON.stringify(body)}); const m=g("fu-msg"); if(m){ m.textContent="Saved"; setTimeout(()=>m.textContent="",2000); } }
+  catch(e){ alert(e.message); }
+}
+async function viewData(){
+  mount(`<div class="card"><span class="muted">Loading…</span></div>`);
+  let d; try{ d=await api("/data/overview"); }catch(e){ return mount(`<div class="card">${esc(e.message)}</div>`); }
+  const owner = ME.role==="owner";
+  const fu=d.fairUse||{};
+  const pct = d.budgetGB>0 ? Math.min(100, Math.round(d.usedGB/d.budgetGB*100)) : 0;
+  const barColor = pct>=90?"var(--danger)":(pct>=70?"#c98a00":"var(--pine)");
+  const rows=(d.top||[]).map(x=>{
+    const badges=[
+      x.throttled?'<span class="tag t-expired">slowed</span>':'',
+      (x.flagged&&!x.throttled)?'<span class="tag" style="background:#fff3cd;color:#8a6d00">flagged</span>':'',
+      x.exempt?'<span class="tag" style="background:#e7f0ff;color:#2457b5">exempt</span>':'',
+      x.free?'<span class="muted" style="font-size:11px">free</span>':''
+    ].filter(Boolean).join(" ");
+    const thr = x.exempt ? '' : (x.throttled
+      ? `<button class="btn btn-ghost btn-sm" onclick="setLimit('${x.kind}','${esc(String(x.id))}','throttled',false)">Restore speed</button>`
+      : `<button class="btn btn-ghost btn-sm" onclick="setLimit('${x.kind}','${esc(String(x.id))}','throttled',true)">Slow down</button>`);
+    const ex = `<button class="btn btn-ghost btn-sm" onclick="setLimit('${x.kind}','${esc(String(x.id))}','exemptFromLimit',${x.exempt?'false':'true'})">${x.exempt?'Un-exempt':'Exempt'}</button>`;
+    return `<tr>
+      <td data-label="Who">${esc(x.label)} ${badges}<br><span class="muted" style="font-size:11px">${esc(x.kind)}${x.reason?' · '+esc(x.reason):''}</span></td>
+      <td data-label="Data" style="text-align:right;white-space:nowrap"><b>${fmtData(x.mb)}</b></td>
+      <td data-label="" style="text-align:right;white-space:nowrap">${thr} ${ex}</td>
+    </tr>`;
+  }).join("") || `<tr><td class="muted" colspan="3">No data used yet.</td></tr>`;
+  mount(`
+    <div class="card">
+      <div class="section-title"><h2>Data budget</h2><span class="muted">${d.usedGB} GB of ${d.budgetGB} GB</span></div>
+      <div style="height:16px;border-radius:9px;background:var(--surface);border:1px solid var(--line);overflow:hidden"><div style="height:100%;width:${pct}%;background:${barColor};transition:width .3s"></div></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">${pct}% used · ${d.throttledCount||0} slowed · ${d.flaggedCount||0} flagged. Shows data on the system now (counters reset when a code/account is recreated).</div>
+    </div>
+    ${owner?`<div class="card">
+      <div class="section-title"><h2>Fair-use (automatic)</h2><span class="tag ${fu.fairUseEnabled?'t-active':'t-disabled'}">${fu.fairUseEnabled?'ON':'OFF'}</span></div>
+      <p class="muted" style="font-size:13px;margin:0 0 12px">Auto-slow a code or account that uses the WiFi too hard, so one user can't eat the month's data. It slows them (keeps them online) rather than cutting them off. Exempt anyone you never want limited.</p>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:12px">
+        <div class="field"><label>Auto fair-use</label><select id="fu-en"><option value="1"${fu.fairUseEnabled?' selected':''}>On</option><option value="0"${!fu.fairUseEnabled?' selected':''}>Off</option></select></div>
+        <div class="field"><label>Slow after (GB, 0=off)</label><input id="fu-vol" type="number" min="0" step="0.5" value="${((fu.fairUseVolumeMB||0)/1024)}"></div>
+        <div class="field"><label>Too-fast (MB/min, 0=off)</label><input id="fu-burst" type="number" min="0" value="${fu.fairUseBurstMBMin||0}"></div>
+        <div class="field"><label>Slow speed - down (Mbps)</label><input id="fu-down" type="number" min="0" step="0.5" value="${((fu.throttleDownKbps||0)/1000)}"></div>
+        <div class="field"><label>Slow speed - up (Mbps)</label><input id="fu-up" type="number" min="0" step="0.5" value="${((fu.throttleUpKbps||0)/1000)}"></div>
+        <div class="field"><label>Monthly budget (GB)</label><input id="fu-budget" type="number" min="0" value="${fu.dataBudgetGB||1024}"></div>
+      </div>
+      <button class="btn btn-pine" onclick="saveFairUse()">Save fair-use settings</button>
+      <span id="fu-msg" class="muted" style="margin-left:10px"></span>
+    </div>`:''}
+    <div class="card">
+      <div class="section-title"><h2>Biggest data users</h2><span class="muted">top ${(d.top||[]).length}</span></div>
+      <div class="tablewrap"><table><thead><tr><th>Who</th><th style="text-align:right">Data</th><th style="text-align:right">Action</th></tr></thead><tbody>${rows}</tbody></table></div>
+    </div>`);
+}
 
 // ---------- Reports ----------
 async function viewReports(){
