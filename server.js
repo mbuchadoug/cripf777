@@ -58,6 +58,7 @@ import mountHotspot from "./hotspot/index.js";
 // ...after mongoose has connected and `app` exists...
 
 import cripfcntWhatsAppRoutes from "./routes/cripfcnt_whatsapp.js";
+import { fkGateWebhook } from "./services/fkGate.js";   // Fresh Kambucha staff → Fresh Kambucha only (no CRIPFCnt menu, no "not reachable")
 // ...
 
 
@@ -233,6 +234,7 @@ app.use("/stripe/webhook", express.raw({ type: "application/json" }));
 app.use("/stripe/webhook", stripeWebhookRoutes);
 // ZimQuote Mail: own body parsers (raw email in, password form) - keep BEFORE express.json
 app.use("/mail", mailInboxRoutes);
+app.use("/wa/cripfcnt", fkGateWebhook());          // Fresh Kambucha staff messages are taken off here, BEFORE the CRIPFCnt bot
 app.use("/wa/cripfcnt", cripfcntWhatsAppRoutes);   // ← add here
 
  app.use("/api/boardroom", boardroomApiRoutes);

@@ -847,7 +847,7 @@ async function loadRoomsHistory(quiet){
       <tbody>${sessions.map(s=>`<tr style="cursor:pointer" onclick="openRoom('${s.roomId}')">
         <td data-label="Room"><b>R${s.room??''}</b></td>
         <td data-label="Started">${fmtDate(s.startAt)}</td>
-        <td data-label="Ended">${s.open?'<span class="muted">—</span>':fmtDate(s.endAt)}</td>
+        <td data-label="Ended">${s.open?'<span class="muted">-</span>':fmtDate(s.endAt)}</td>
         <td data-label="Duration">${fmtDur(s.minutes)}</td>
         <td data-label="Devices">${s.peakDevices||s.devices||0}</td>
         <td data-label="Data" style="text-align:right">${fmtData(s.dataUsedMB||0)}</td>
