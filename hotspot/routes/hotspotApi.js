@@ -557,8 +557,14 @@ function autoLoginUrl(loginBase, code) {
 // (including issuers) can build the join + auto-login QRs.
 router.get("/config", authRequired, async (req, res) => {
   const s = await HotspotSetting.get();
-  res.json({ wifiName: WIFI_NAME, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions });
+  res.json({ wifiName: WIFI_NAME, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions, roomPackages: roomPackagesView(s), roomSessionGapMin: s.roomSessionGapMin });
 });
+
+// Clean list of room packages, always with the two defaults as a fallback.
+function roomPackagesView(s) {
+  const p = (s.roomPackages || []).map(x => ({ key: String(x.key || "").trim(), label: String(x.label || x.key || "").trim(), hours: Math.max(0, Number(x.hours) || 0), price: Math.max(0, Number(x.price) || 0) })).filter(x => x.key);
+  return p.length ? p : [{ key: "rest", label: "Rest", hours: 3, price: 15 }, { key: "night", label: "Night", hours: 16, price: 25 }];
+}
 
 function fairUseView(s) {
   return {
@@ -571,7 +577,7 @@ function fairUseView(s) {
 router.get("/accounts/settings", authRequired, adminRequired, async (req, res) => {
   const s = await HotspotSetting.get();
   const accountCount = await HotspotAccount.countDocuments();
-  res.json({ maxAccounts: s.maxAccounts, accountCount, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions, ...fairUseView(s) });
+  res.json({ maxAccounts: s.maxAccounts, accountCount, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions, roomPackages: roomPackagesView(s), roomSessionGapMin: s.roomSessionGapMin, ...fairUseView(s) });
 });
 
 router.patch("/accounts/settings", authRequired, ownerRequired, async (req, res) => {
@@ -588,9 +594,16 @@ router.patch("/accounts/settings", authRequired, ownerRequired, async (req, res)
   if (b.throttleDownKbps != null) s.throttleDownKbps = Math.max(0, Number(b.throttleDownKbps));
   if (b.throttleUpKbps != null) s.throttleUpKbps = Math.max(0, Number(b.throttleUpKbps));
   if (b.dataBudgetGB != null) s.dataBudgetGB = Math.max(0, Number(b.dataBudgetGB));
+  if (b.roomSessionGapMin != null) s.roomSessionGapMin = Math.max(5, Number(b.roomSessionGapMin));
+  // Room packages: replace the whole list when provided (owner edits them together).
+  if (Array.isArray(b.roomPackages)) {
+    s.roomPackages = b.roomPackages
+      .map(x => ({ key: String(x.key || "").trim().toLowerCase(), label: String(x.label || x.key || "").trim(), hours: Math.max(0, Number(x.hours) || 0), price: Math.max(0, Number(x.price) || 0) }))
+      .filter(x => x.key);
+  }
   s.updatedAt = new Date();
   await s.save();
-  res.json({ maxAccounts: s.maxAccounts, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions, ...fairUseView(s) });
+  res.json({ maxAccounts: s.maxAccounts, loginBase: s.loginBase, joinSsid: s.joinSsid, receiptWifiOptions: s.receiptWifiOptions, roomPackages: roomPackagesView(s), roomSessionGapMin: s.roomSessionGapMin, ...fairUseView(s) });
 });
 
 // ── Data dashboard: budget gauge + biggest consumers + flagged list ──
@@ -990,15 +1003,33 @@ function shapeAccount(a, full = false) {
 const ROOM_ONLINE_MS = 6 * 60 * 1000;   // a device seen within 6 min counts as "online now"
 // Room accounts are named r1..r11 (older installs used room1..room11); match both.
 function roomNumber(username) { const m = /^r(?:oom)?(\d+)$/.exec(String(username || "")); return m ? Number(m[1]) : null; }
+
+// Shape one occupancy session for the UI (duration, devices, data). No identity.
+function sessView(s, now = Date.now()) {
+  const start = new Date(s.startAt).getTime();
+  const end = s.endAt ? new Date(s.endAt).getTime() : null;
+  return {
+    startAt: s.startAt, endAt: s.endAt || null,
+    minutes: Math.max(0, Math.round(((end || now) - start) / 60000)),
+    devices: s.deviceCount || 0, peakDevices: s.peakDevices || 0,
+    dataUsedMB: s.dataUsedMB || 0, open: !s.endAt
+  };
+}
 function roomView(a) {
   const now = Date.now();
   const devs = a.devices || [];
   const online = devs.filter(d => d.lastSeen && (now - new Date(d.lastSeen).getTime()) < ROOM_ONLINE_MS);
+  const sessions = a.roomSessions || [];
+  const open = sessions.find(s => !s.endAt) || null;
   return {
     ...shapeAccount(a, true),
     roomNumber: roomNumber(a.username),
     onlineDevices: online.length,
-    onlineNow: online.length > 0
+    onlineNow: online.length > 0,
+    inUse: a.status === "active" && online.length > 0,
+    sessionsCount: sessions.length,
+    currentSession: open ? sessView(open, now) : null,
+    sessions: sessions.slice(-14).reverse().map(s => sessView(s, now))
   };
 }
 
@@ -1009,14 +1040,17 @@ router.get("/rooms", authRequired, adminRequired, async (req, res) => {
     rows.sort((x, y) => (roomNumber(x.username) || 0) - (roomNumber(y.username) || 0));
     const rooms = rows.map(roomView);
     const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
-    const booked = rows.filter(r => r.checkInAt && new Date(r.checkInAt) >= startToday);
+    let sessionsToday = 0, dataTodayMB = 0;
+    for (const a of rows) for (const s of (a.roomSessions || [])) {
+      if (new Date(s.startAt) >= startToday) { sessionsToday++; dataTodayMB += (s.dataUsedMB || 0); }
+    }
     const summary = {
       totalRooms: rooms.length,
-      roomsOnline: rooms.filter(r => r.onlineNow).length,
+      roomsOn: rooms.filter(r => r.status === "active").length,
+      inUseNow: rooms.filter(r => r.inUse).length,
       devicesOnline: rooms.reduce((s, r) => s + r.onlineDevices, 0),
-      occupied: rooms.filter(r => r.status === "active" && r.checkInAt).length,
-      todayCheckins: booked.length,
-      todayRevenue: booked.reduce((s, r) => s + (r.price || 0), 0)
+      sessionsToday,
+      dataTodayMB
     };
     res.json({ rooms, summary });
   } catch (err) {
@@ -1025,60 +1059,33 @@ router.get("/rooms", authRequired, adminRequired, async (req, res) => {
   }
 });
 
-// One room's full detail (live audit).
+// Occupancy history across all rooms, newest first. Each row is one auto-detected
+// session (an inferred "check-in"): which room, when it started/ended, how many
+// devices, and data used. No guest identity - just the connection record.
+// (Registered before /rooms/:id so "history" isn't read as an id.)
+router.get("/rooms/history", authRequired, adminRequired, async (req, res) => {
+  try {
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 80));
+    const rows = await HotspotAccount.find({ username: /^r(oom)?\d+$/ }, "username roomSessions").lean();
+    const now = Date.now();
+    const out = [];
+    for (const a of rows) {
+      const rn = roomNumber(a.username);
+      for (const s of (a.roomSessions || [])) out.push({ room: rn, roomId: String(a._id), ...sessView(s, now) });
+    }
+    out.sort((x, y) => new Date(y.startAt) - new Date(x.startAt));
+    res.json({ sessions: out.slice(0, limit), total: out.length, active: out.filter(s => s.open).length });
+  } catch (err) {
+    console.error("[hotspot rooms history]", err);
+    res.status(500).json({ error: "Could not load room history" });
+  }
+});
+
+// One room's full detail (live devices + its own session history).
 router.get("/rooms/:id", authRequired, adminRequired, async (req, res) => {
   const a = await HotspotAccount.findById(req.params.id).lean();
   if (!a) return res.status(404).json({ error: "Room not found" });
   res.json({ room: roomView(a) });
-});
-
-// Check IN a guest: records booking, starts a fresh audit, turns the room on.
-router.post("/rooms/:id/checkin", authRequired, adminRequired, async (req, res) => {
-  try {
-    const a = await HotspotAccount.findById(req.params.id);
-    if (!a) return res.status(404).json({ error: "Room not found" });
-    const b = req.body || {};
-    if (b.guestName != null && String(b.guestName).trim()) a.displayName = String(b.guestName).trim();
-    if (b.phone != null) a.phone = String(b.phone);
-    if (b.guestCount != null) a.guestCount = Math.max(0, Number(b.guestCount));
-    if (b.package != null) a.roomPackage = String(b.package);
-    if (b.price != null) a.price = Math.max(0, Number(b.price));
-    if (b.deviceCap != null) a.deviceCap = Math.min(20, Math.max(1, Number(b.deviceCap)));
-    if (b.validUntil) a.validUntil = new Date(b.validUntil);
-    // fresh stay → clear the previous guest's audit + usage, and reset fair-use so
-    // the room's data budget counts per stay (zero the meter at the current total).
-    a.devices = []; a.firstUsedAt = null; a.lastSeenAt = null; a.uptimeUsedSec = 0;
-    a.throttled = false; a.throttleReason = ""; a.flagged = false;
-    a.usageBaseBytes = (a.bytesIn || 0) + (a.bytesOut || 0);
-    a.rateCheckBytes = a.usageBaseBytes; a.rateCheckAt = null;
-    a.checkInAt = new Date();
-    a.status = "active";
-    await ensureAccountOnRouter(a);
-    if (mt.isConfigured()) { try { await mt.setUserDisabled(a.username, false); } catch { /* resynced */ } }
-    await a.save();
-    res.json({ room: roomView(a) });
-  } catch (err) {
-    console.error("[hotspot checkin]", err);
-    res.status(500).json({ error: "Could not check in" });
-  }
-});
-
-// Check OUT: turns the room off (poster/code stops working) and ends the booking.
-// The audit stays visible until the next check-in, for your records.
-router.post("/rooms/:id/checkout", authRequired, adminRequired, async (req, res) => {
-  try {
-    const a = await HotspotAccount.findById(req.params.id);
-    if (!a) return res.status(404).json({ error: "Room not found" });
-    a.status = "suspended";
-    a.checkInAt = null; a.roomPackage = ""; a.guestCount = 0;
-    a.displayName = a.unit || ("Room " + (roomNumber(a.username) || ""));
-    if (mt.isConfigured()) { try { await mt.setUserDisabled(a.username, true); await mt.kick(a.username); } catch { /* retried */ } }
-    await a.save();
-    res.json({ room: roomView(a) });
-  } catch (err) {
-    console.error("[hotspot checkout]", err);
-    res.status(500).json({ error: "Could not check out" });
-  }
 });
 
 export default router;

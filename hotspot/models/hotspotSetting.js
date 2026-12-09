@@ -34,6 +34,23 @@ const HotspotSettingSchema = new mongoose.Schema({
   throttleUpKbps:    { type: Number,  default: 512 },    // the slow speed applied when throttled (up)
   dataBudgetGB:      { type: Number,  default: 1024 },   // monthly budget shown on the Data dashboard (1 TB)
 
+  // ── Lodge room packages ──
+  // Each check-in picks a package; the room's WiFi auto-turns-off after `hours`
+  // (0 = open-ended, stays on until checkout). Editable by the owner.
+  // "rest" = a few hours; "night" = an overnight stay (set the hours you use, 12-20).
+  roomPackages: {
+    type: [{ key: String, label: String, hours: Number, price: Number }],
+    default: [
+      { key: "rest",  label: "Rest",  hours: 3,  price: 15 },
+      { key: "night", label: "Night", hours: 16, price: 25 }
+    ]
+  },
+
+  // How long a room must have NO device online before its occupancy session is
+  // considered over. A short in-and-out below this gap is treated as one session;
+  // a longer quiet period splits into two (a room can have several a day). Minutes.
+  roomSessionGapMin: { type: Number, default: 60 },
+
   updatedAt: { type: Date, default: Date.now }
 }, { strict: true });
 

@@ -37,6 +37,22 @@ const TopupSchema = new mongoose.Schema({
   note:     { type: String, default: "" }
 }, { _id: false });
 
+// One occupancy SESSION, detected automatically from device activity (not a manual
+// check-in). A session opens when a room's WiFi gets a device online after a quiet
+// gap, and closes once the room has had no device online for the gap period. One
+// room can have several sessions a day. No guest identity is stored - just the
+// connection times, how many devices, and how much data. Room accounts only.
+const SessionSchema = new mongoose.Schema({
+  startAt:        { type: Date,   default: Date.now },  // first activity of this session
+  endAt:          { type: Date,   default: null },      // null = still in use
+  lastActiveAt:   { type: Date,   default: Date.now },   // last time a device was online
+  macs:           { type: [String], default: [] },       // distinct devices seen (MACs, no names)
+  deviceCount:    { type: Number, default: 0 },          // distinct devices over the session
+  peakDevices:    { type: Number, default: 0 },          // most online at once
+  dataStartBytes: { type: Number, default: 0 },          // byte counter when the session opened
+  dataUsedMB:     { type: Number, default: 0 }           // data used during this session
+}, { _id: true });
+
 const HotspotAccountSchema = new mongoose.Schema({
   username: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
   password: { type: String, required: true },          // plaintext - pushed to the router as the hotspot secret
@@ -89,6 +105,7 @@ const HotspotAccountSchema = new mongoose.Schema({
   lastSeenAt:  { type: Date, default: null },
   devices: { type: [DeviceSchema], default: [] },
   topups:  { type: [TopupSchema], default: [] },
+  roomSessions: { type: [SessionSchema], default: [] },   // auto-detected occupancy history (room accounts)
 
   // ── Router link ──
   rosUserId:      { type: String, default: null },

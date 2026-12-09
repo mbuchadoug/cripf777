@@ -71,10 +71,54 @@ export async function syncOnce() {
     }
     await expireClockVouchers();
     await expireAccounts();
+    await updateRoomSessions();
   } catch (err) {
     console.error("[hotspot sync]", err?.message || err);
   } finally {
     running = false;
+  }
+}
+
+// ── Automatic room occupancy detection ──
+// Every pass, look at each room's live devices and keep an open "session" while any
+// device is online. When a room goes quiet for longer than the gap, the session is
+// closed. This is how check-ins are traced without anyone typing anything: the guest
+// just connects with the room's posted code, and the connection times tell the story.
+const ROOM_ONLINE_MS = 6 * 60 * 1000;   // a device seen within 6 min counts as online now
+async function updateRoomSessions(now = new Date()) {
+  let gapMs = 60 * 60 * 1000;
+  try { const s = await HotspotSetting.get(); if (s && s.roomSessionGapMin > 0) gapMs = s.roomSessionGapMin * 60 * 1000; } catch { /* default gap */ }
+  const rooms = await HotspotAccount.find({ username: /^r(oom)?\d+$/ });
+  for (const a of rooms) {
+    const devs = a.devices || [];
+    const online = devs.filter(d => d.lastSeen && (now - new Date(d.lastSeen).getTime()) < ROOM_ONLINE_MS);
+    const totalBytes = (a.bytesIn || 0) + (a.bytesOut || 0);
+    const isActive = a.status === "active" && online.length > 0;
+    let open = (a.roomSessions || []).find(s => !s.endAt);
+    let changed = false;
+
+    if (isActive) {
+      if (!open) {
+        a.roomSessions.push({ startAt: now, lastActiveAt: now, macs: [], deviceCount: 0, peakDevices: 0, dataStartBytes: totalBytes, dataUsedMB: 0 });
+        open = a.roomSessions[a.roomSessions.length - 1];
+        changed = true;
+      }
+      const macs = new Set(open.macs || []);
+      for (const d of online) { if (d.mac) macs.add(d.mac); }
+      open.macs = Array.from(macs);
+      open.deviceCount = open.macs.length;
+      open.peakDevices = Math.max(open.peakDevices || 0, online.length);
+      open.lastActiveAt = now;
+      open.dataUsedMB = Math.max(0, Math.round((totalBytes - (open.dataStartBytes || 0)) / 1048576));
+      changed = true;
+    } else if (open && (now - new Date(open.lastActiveAt).getTime()) > gapMs) {
+      open.endAt = open.lastActiveAt;                 // ended when it last had a device online
+      open.dataUsedMB = Math.max(0, Math.round((totalBytes - (open.dataStartBytes || 0)) / 1048576));
+      changed = true;
+    }
+
+    if (a.roomSessions.length > 200) { a.roomSessions = a.roomSessions.slice(-200); changed = true; }
+    if (changed) { try { await a.save(); } catch { /* next pass */ } }
   }
 }
 
