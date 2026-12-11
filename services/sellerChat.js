@@ -634,7 +634,7 @@ export async function showSellerMenu(from, supplierId, biz, saveBiz, { source = 
       { id: `sc_enquiry_${supplierId}`, title: "💬 Send an enquiry" },
       ...repeatBtn,
       { id: `sc_contact_${supplierId}`, title: "📞 Contact details" },
-      { id: `sc_review_${supplierId}`,  title: "⭐ Leave a review" },
+      { id: `sc_review_${supplierId}`,  title: "⭐ Reviews & rating" },
       ...backToResultsBtn
     ]);
   } else if (isService) {
@@ -645,7 +645,7 @@ export async function showSellerMenu(from, supplierId, biz, saveBiz, { source = 
       { id: `sc_enquiry_${supplierId}`, title: "💬 Send an enquiry" },
       ...repeatBtn,
       { id: `sc_contact_${supplierId}`, title: "📞 Contact details" },
-      { id: `sc_review_${supplierId}`,  title: "⭐ Leave a review" },
+      { id: `sc_review_${supplierId}`,  title: "⭐ Reviews & rating" },
       ...backToResultsBtn
     ]);
   } else {
@@ -656,7 +656,7 @@ export async function showSellerMenu(from, supplierId, biz, saveBiz, { source = 
       { id: `sc_enquiry_${supplierId}`, title: "💬 Send an enquiry" },
       ...repeatBtn,
       { id: `sc_contact_${supplierId}`, title: "📞 Contact details" },
-      { id: `sc_review_${supplierId}`,  title: "⭐ Leave a review" },
+      { id: `sc_review_${supplierId}`,  title: "⭐ Reviews & rating" },
       ...backToResultsBtn
     ]);
   }

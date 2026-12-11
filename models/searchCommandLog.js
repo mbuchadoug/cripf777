@@ -17,7 +17,7 @@ const SearchCommandLogSchema = new mongoose.Schema(
     flow: {
       type: String,
       enum: ["supplier_search", "school_search", "tutor_search", "seller_chat", "main",
-             "quote_request", "biker", "profile_view", "activity", "unknown"],
+             "quote_request", "biker", "profile_view", "activity", "review", "unknown"],
       default: "unknown",
       index: true
     },

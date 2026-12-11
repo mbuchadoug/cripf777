@@ -1908,10 +1908,24 @@ async function customerRate(ctx, jobId, n) {
 
   const rider = await getRider(job.assignedRiderPhone);
   if (rider) {
-    const cnt = Number(rider.reviewCount) || 0;
-    const avg = ((Number(rider.rating) || 0) * cnt + n) / (cnt + 1);
     const bonus = n === 5 ? RIDER_POINTS.rate5 : n === 4 ? RIDER_POINTS.rate4 : n <= 2 ? RIDER_POINTS.rateLow : 0;
-    await updateRider({ _id: rider._id }, { $set: { rating: Math.round(avg * 10) / 10 }, $inc: { reviewCount: 1, riderPoints: bonus } });
+    // Saved as a verified review (services/reviews.js): rating + reviewCount are
+    // recalculated from reviews, and an admin can hide it. Admin alert goes out
+    // when the optional note arrives (or after a few minutes).
+    let _rv = null;
+    try {
+      const { recordReview, notifyReview } = await import("./reviews.js");
+      _rv = await recordReview({ targetType: "supplier", targetId: rider._id, reviewerPhone: job.customerPhone,
+        rating: n, refKey: `job:${job._id}`, source: "job", verified: true });
+      if (_rv?.review?._id) setTimeout(() => notifyReview(_rv.review._id, { owner: false }).catch(() => {}), 3 * 60 * 1000).unref?.();
+    } catch (_rvErr) { console.warn("[BIKER RATING → REVIEW]", _rvErr.message); }
+    if (_rv) {
+      await updateRider({ _id: rider._id }, { $inc: { riderPoints: bonus } });
+    } else {
+      const cnt = Number(rider.reviewCount) || 0;
+      const avg = ((Number(rider.rating) || 0) * cnt + n) / (cnt + 1);
+      await updateRider({ _id: rider._id }, { $set: { rating: Math.round(avg * 10) / 10 }, $inc: { reviewCount: 1, riderPoints: bonus } });
+    }
     if (bonus) await BikerJob.updateOne({ _id: job._id }, { $inc: { pointsAwarded: bonus } }).catch(() => {});
     if (n >= 4) await say(rider.phone, `⭐ Customer rated you *${n}/5* for ${jobRef(job)}${bonus ? ` (+${bonus} pts)` : ""}. Keep it up!`);
     if (n <= 2) await notifyAdmin(`Low rating ${n}/5 on ${jobRef(job)}\nRider: ${riderName(rider)} ${displayPhone(rider.phone)}\nCustomer: ${displayPhone(job.customerPhone)}`);
@@ -1927,6 +1941,13 @@ async function saveCustomerNote(ctx, jobId, note) {
   const job = await getJob(jobId);
   if (job && clean && normPhone(job.customerPhone) === ctx.phone) {
     await BikerJob.updateOne({ _id: job._id }, { $set: { customerNote: clean }, $push: { history: { by: "customer", phone: ctx.phone, event: "note", note: clean } } });
+    if (job.assignedRiderId) {
+      try {
+        const { attachComment, notifyReview } = await import("./reviews.js");
+        const _r = await attachComment({ targetId: job.assignedRiderId, reviewerPhone: ctx.phone, refKey: `job:${job._id}`, comment: clean });
+        if (_r?._id) notifyReview(_r._id, { owner: false }).catch(() => {});
+      } catch (_) {}
+    }
     if ((job.customerRating || 0) >= 4 && job.assignedRiderPhone) await say(job.assignedRiderPhone, `💬 *Customer note* (${jobRef(job)}): ${clean}`);
     if ((job.customerRating || 5) <= 2) await notifyAdmin(`Customer note on low-rated ${jobRef(job)}: ${clean}`);
   }
@@ -2096,7 +2117,8 @@ async function viewRider(ctx, riderId) {
   if (normPhone(r.phone) !== ctx.phone) notifyRiderProfileView(r, ctx.phone, "riders list").catch(() => {});
   await ask(ctx.from,
     `🏍️ *${publicName(r)}*\n${riderBadgeLine(r)}\n📍 ${r.location?.city || ""}${(r.riderAreas || []).length ? " · " + r.riderAreas.join(", ") : ""}\n\n🔒 You'll see the rider's first name, plate and number once you book.`,
-    [{ id: `biker_bookrider_${r._id}`, title: "📦 Book this rider" }, { id: "biker_request_rider", title: "🏍️ Any rider" }]);
+    [{ id: `biker_bookrider_${r._id}`, title: "📦 Book this rider" }, { id: "biker_request_rider", title: "🏍️ Any rider" },
+     { id: `rv_open_s_${r._id}`, title: "⭐ Reviews" }]);
   return true;
 }
 async function bookSpecificRider(ctx, riderId) {

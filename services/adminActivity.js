@@ -7,6 +7,7 @@
 //   quote   → quote requests (Quote Desk)
 //   biker   → people looking for bikers, starting or sending a biker request
 //   view    → school / supplier / tutor / biker profile views
+//   review  → new / updated reviews (with a "🚫 Hide review" button)
 //
 // Each event is:
 //   1. saved in SearchCommandLog (tagged "activity"), so it shows on
@@ -26,7 +27,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import SearchCommandLog from "../models/searchCommandLog.js";
 import AdminAlertPref from "../models/adminAlertPref.js";
-import { sendText } from "./metaSender.js";
+import { sendText, sendButtons } from "./metaSender.js";
 import { isNavReplay } from "./navContext.js";
 
 const DEFAULT_PHONES = "263771446827,263789901058";
@@ -37,11 +38,13 @@ export const ACTIVITY_TYPES = {
   search: { icon: "🔎", label: "Searches" },
   quote:  { icon: "📝", label: "Quote requests" },
   biker:  { icon: "🏍️", label: "Bikers" },
-  view:   { icon: "👁", label: "Profile views" }
+  view:   { icon: "👁", label: "Profile views" },
+  review: { icon: "⭐", label: "Reviews" }
 };
-const FLOW_FOR = { search: "supplier_search", quote: "quote_request", biker: "biker", view: "profile_view" };
+const FLOW_FOR = { search: "supplier_search", quote: "quote_request", biker: "biker", view: "profile_view", review: "review" };
 // Same person + same thing within this window → logged, but one WhatsApp alert only
-const DEDUPE_MIN = { search: 3, quote: 0, biker: 5, view: 30 };
+// (reviews: the subject is "<reviewId>|<stars>|<comment length>", so only exact repeats are dropped)
+const DEDUPE_MIN = { search: 3, quote: 0, biker: 5, view: 30, review: 60 };
 
 // ── Phones ───────────────────────────────────────────────────────────────────
 export function normPhone(raw = "") {
@@ -71,7 +74,7 @@ export async function getAlertPrefs(force = false) {
     ).lean();
   } catch (e) {
     console.warn("[ADMIN ALERTS] prefs:", e.message);
-    _prefs = _prefs || { whatsapp: { search: true, quote: true, biker: true, view: true }, lastInbound: {} };
+    _prefs = _prefs || { whatsapp: { search: true, quote: true, biker: true, view: true, review: true }, lastInbound: {} };
   }
   _prefsAt = Date.now();
   return _prefs;
@@ -138,8 +141,12 @@ function _site() { return String(process.env.SITE_URL || "").replace(/\/$/, "");
 function _abs(link) { if (!link) return ""; return /^https?:/i.test(link) ? link : `${_site()}${link}`; }
 function _cut(s, n) { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
 
-async function _sendAdmin(to, text, tpl) {
+async function _sendAdmin(to, text, tpl, buttons = null) {
   if (await windowOpen(to)) {
+    if (Array.isArray(buttons) && buttons.length) {
+      try { await sendButtons(to, { text: text.slice(0, 1020), buttons: buttons.slice(0, 3) }); return "buttons"; }
+      catch (e) { console.warn(`[ADMIN ALERTS] buttons → ${to}: ${e?.response?.data?.error?.message || e.message}`); }
+    }
     await sendText(to, text);
     return "text";
   }
@@ -176,6 +183,7 @@ async function _sendAdmin(to, text, tpl) {
  * @param {string} [a.resultMode]
  * @param {object} [a.logDoc]    an existing SearchCommandLog doc to tag instead of creating one
  * @param {boolean} [a.skipWhatsApp]  log only (e.g. Quote Desk already WhatsApps the admins)
+ * @param {Array}   [a.buttons]  quick-reply buttons (used when the admin's 24h window is open)
  */
 export async function adminActivity(a = {}) {
   try {
@@ -241,7 +249,7 @@ export async function adminActivity(a = {}) {
         }
         continue;
       }
-      _sendAdmin(to, text, tpl).catch(e => console.warn(`[ADMIN ALERTS] → ${to}: ${e.message}`));
+      _sendAdmin(to, text, tpl, a.buttons).catch(e => console.warn(`[ADMIN ALERTS] → ${to}: ${e.message}`));
     }
     return doc;
   } catch (err) {

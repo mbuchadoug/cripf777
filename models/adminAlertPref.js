@@ -11,7 +11,8 @@ const AdminAlertPrefSchema = new mongoose.Schema({
     search: { type: Boolean, default: true },   // product / service / school / tutor searches
     quote:  { type: Boolean, default: true },   // quote requests
     biker:  { type: Boolean, default: true },   // biker searches + requests
-    view:   { type: Boolean, default: true }    // school / supplier / tutor / biker profile views
+    view:   { type: Boolean, default: true },   // school / supplier / tutor / biker profile views
+    review: { type: Boolean, default: true }    // new / updated reviews
   },
   includeOwn:  { type: Boolean, default: false },  // alert when an admin number itself searches/views
   pausedUntil: { type: Date, default: null },

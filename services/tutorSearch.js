@@ -421,7 +421,7 @@ ${rateLine}${groupLine}${examLine}${qualLine}${expLine}${availLine}
 ${rating}
 👀 ${t.monthlyViews || 0} views this month`;
 
-  return sendButtons(from, {
+  await sendButtons(from, {
     text: card,
     buttons: [
       { id: `tutor_enquiry_${tutorId}`, title: "✉️ Send Enquiry" },
@@ -429,6 +429,12 @@ ${rating}
       { id: "tutor_refine",             title: "🔄 More Tutors" }
     ]
   });
+  // ⭐ Reviews (services/reviews.js) - the 3 buttons above are full, so one small strip
+  try {
+    const { sendReviewsStrip } = await import("./reviews.js");
+    await sendReviewsStrip(from, "s", String(t._id), { name: t.businessName, rating: t.rating, count: t.reviewCount });
+  } catch (_) {}
+  return true;
 }
 
 async function _showTutorContact(from, id) {

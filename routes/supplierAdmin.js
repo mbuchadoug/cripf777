@@ -63,6 +63,7 @@ import { registerZqShopAdminRoutes } from "./zqShopAdmin.js";
 import { registerAudienceAdminRoutes } from "./audienceAdmin.js";          // Interest groups for targeted broadcasts             // Payment prompts, WhatsApp grocery orders, hampers         // Categories, classify sellers, search tester
 import { registerQuoteDeskAdminRoutes } from "./quoteDeskAdmin.js";
 import { registerAdminActivityRoutes } from "./adminActivityAdmin.js";
+import { registerReviewsAdminRoutes } from "./reviewsAdmin.js";
 import {
   TUTOR_SUBJECTS, TUTOR_LEVELS, TUTOR_MODES, SCHOOL_CITIES, SCHOOL_ANNUAL_PRICE
 } from "../services/schoolPlans.js";
@@ -1966,6 +1967,10 @@ const successMsg = req.query.success
 
   <a href="/zq-admin/suppliers/${supplier._id}/marketing" class="btn" style="background:#be185d;color:white">
     🎨 Marketing & Media
+  </a>
+
+  <a href="/zq-admin/reviews?target=${supplier._id}" class="btn" style="background:#ca8a04;color:white">
+    ⭐ Reviews (${supplier.reviewCount || 0})
   </a>
 
   <a href="/zq-admin/suppliers/${supplier._id}/contacts" class="btn" style="background:#0d9488;color:white">
@@ -4613,6 +4618,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
     { href: "/zq-admin/grocery-orders",  label: "🛒 Grocery Orders",      active: t === "Grocery Orders" || t.startsWith("Grocery:") || t === "Grocery Packages" },
    { href: "/zq-admin/contacts",        label: "👥 Contacts",            active: isContacts },
 { href: "/zq-admin/activity",        label: "🔔 Live Activity",       active: t === "Live Activity" },
+{ href: "/zq-admin/reviews",         label: "⭐ Reviews",              active: t === "Reviews" },
 { href: "/zq-admin/search-logs",     label: "🔎 Search Logs",         active: isSearchLogs },
 { href: "/zq-admin/expiry",          label: "⏰ Subscriptions",       active: isExpiry },
     { href: "/zq-admin/broadcast-offer", label: "📣 Broadcast Offer",  active: isBroadcast },
@@ -7305,6 +7311,7 @@ router.get("/search-logs", requireSupplierAdmin, async (req, res) => {
       quote:    { $or: [{ adminTags: "quote" }, { flow: "quote_request" }] },
       biker:    { $or: [{ adminTags: "biker" }, { flow: "biker" }] },
       view:     { $or: [{ adminTags: "view" }, { flow: "profile_view" }] },
+      review:   { $or: [{ adminTags: "review" }, { flow: "review" }] },
       activity: { adminTags: "activity" }
     };
     if (TYPE_MATCH[type]) Object.assign(match, TYPE_MATCH[type]);
@@ -7361,7 +7368,7 @@ router.get("/search-logs", requireSupplierAdmin, async (req, res) => {
     const total = contactsAgg[0]?.total?.[0]?.count || 0;
     const pages = Math.ceil(total / limit);
     const qs = p => `?page=${p}&q=${encodeURIComponent(q)}${type ? `&type=${encodeURIComponent(type)}` : ""}`;
-    const typeChips = [["", "All"], ["search", "🔎 Searches"], ["quote", "📝 Quote requests"], ["biker", "🏍️ Bikers"], ["view", "👁 Profile views"], ["activity", "🔔 All alerts"]]
+    const typeChips = [["", "All"], ["search", "🔎 Searches"], ["quote", "📝 Quote requests"], ["biker", "🏍️ Bikers"], ["view", "👁 Profile views"], ["review", "⭐ Reviews"], ["activity", "🔔 All alerts"]]
       .map(([k, l]) => `<a class="btn btn-sm ${type === k ? "btn-blue" : "btn-gray"}" href="/zq-admin/search-logs?type=${k}&q=${encodeURIComponent(q)}">${l}</a>`).join(" ");
 
     res.send(layout("Search Logs", `
@@ -17458,5 +17465,6 @@ registerAudienceAdminRoutes(router, { requireSupplierAdmin, layout, esc });
 // ── Quote desk admin (routes/quoteDeskAdmin.js) ──────────────────────────────
 registerQuoteDeskAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 registerAdminActivityRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
+registerReviewsAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 
 export default router;

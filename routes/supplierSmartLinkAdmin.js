@@ -28,6 +28,7 @@ import {
   buildProfileCard,
   LINK_SOURCES,
 } from "../services/supplierSmartLink.js";
+import { reviewLink } from "../services/reviews.js";
 
 const router = express.Router({ mergeParams: true });
 
@@ -332,6 +333,18 @@ td{padding:9px 12px;border-bottom:1px solid #f1f5f9;vertical-align:middle}
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- ── Review link (services/reviews.js) ─────────────────────────────── -->
+  <div class="card" style="margin-bottom:20px;border-left:4px solid #ca8a04">
+    <h2>⭐ Review Link - send to happy customers</h2>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:10px">
+      Opens WhatsApp straight on this ${supplier.profileType === "biker" ? "rider's" : supplier.profileType === "tutor" ? "tutor's" : "seller's"} reviews: one tap to rate, optional comment.
+      Current rating: <strong>${(supplier.reviewCount || 0) > 0 ? Number(supplier.rating || 0).toFixed(1) + "/5 from " + supplier.reviewCount : "no ratings yet"}</strong>
+      · <a href="/zq-admin/reviews?target=${esc(supplierId)}" style="color:var(--blue)">manage reviews →</a>
+    </p>
+    <div class="link-box" onclick="copyText(${esc(JSON.stringify(reviewLink(supplierId)))}, this)" title="Click to copy">${esc(reviewLink(supplierId))}</div>
+    <button onclick="copyText(${esc(JSON.stringify(reviewLink(supplierId)))}, this)" class="btn btn-sm" style="background:#ca8a04;color:#fff">📋 Copy Review Link</button>
   </div>
 
   <!-- ── Source-specific links ─────────────────────────────────────────── -->

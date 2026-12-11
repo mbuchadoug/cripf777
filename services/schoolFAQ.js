@@ -397,6 +397,7 @@ export async function showSchoolFAQMenu(from, schoolId, biz, saveBiz, { source =
   if (preLevels.length) msg1 += `\n🌱 Preschool: ${preLevels.join(" · ")}`;
   if (school.grades?.from && school.grades?.to) msg1 += `\n📚 Grades: ${school.grades.from} – ${school.grades.to}`;
   if (school.boarding === "boarding" || school.boarding === "both") msg1 += " · 🛏️ Boarding";
+  if ((school.reviewCount || 0) > 0) msg1 += `\n⭐ ${Number(school.rating || 0).toFixed(1)}/5 from ${school.reviewCount} parent rating${school.reviewCount === 1 ? "" : "s"}`;
 
   // Always show facilities, extramural & results in msg1 as factual highlights
   // The pitch/description (msg0) is marketing text - these are separate factual data
@@ -518,10 +519,16 @@ export async function showSchoolFAQMenu(from, schoolId, biz, saveBiz, { source =
         : `${school.schoolName} has other branches too.`,
       buttons: [
         { id: `sfaq_brmenu_${sid}`, title: _btn("🔀 Other Branch") },
+        { id: `rv_open_c_${sid}`,   title: _btn("⭐ Reviews") },
         { id: "main_menu_back",     title: _btn("🏠 Main Menu") }
       ]
     });
   }
+  // ⭐ Reviews (services/reviews.js) - parents read reviews or rate in one tap
+  try {
+    const { sendReviewsStrip } = await import("./reviews.js");
+    await sendReviewsStrip(from, "c", sid, { name: school.schoolName, rating: school.rating, count: school.reviewCount });
+  } catch (_) {}
   return true;
 }
 

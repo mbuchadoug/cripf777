@@ -1,43 +1,55 @@
-# ZimQuote - Admin Live Activity (search, quote, biker, profile-view alerts)
+# ZimQuote - Reviews (sellers, service providers, tutors, bikers, schools)
 
-## Files (copy over the server copies in /var/www/cripf777)
-models/searchCommandLog.js        (new enum values + index - existing logs untouched)
-models/adminAlertPref.js          NEW
-services/adminActivity.js         NEW - one hub: logs to Search Logs + WhatsApps the admins
-services/searchCommandLogger.js   no-result searches raise an alert
-services/sellerSearchList.js      product / category searches
-services/schoolSearch.js          school searches
-services/tutorSearch.js           tutor searches
-services/bikerDispatch.js         biker hub visits, biker requests, rider profile views
-services/quoteDesk.js             quote requests -> activity feed; both numbers get Quote Desk alerts
-services/schoolNotifications.js   school profile views
-services/supplierNotifications.js supplier / tutor profile views
-services/chatbotEngine.js         records admin messages (24h window) + "alerts" commands
-routes/adminActivityAdmin.js      NEW - /zq-admin/activity page, feed, settings
-routes/supplierAdmin.js           nav item, live toasts on every admin page, Search Logs type filters
+## Files - copy over the server copies in /var/www/cripf777
+NEW  models/review.js                 one review per person per profile (+ one per order / biker job)
+NEW  models/reviewStat.js             keeps each profile's old star average so nothing is lost
+NEW  services/reviews.js              WhatsApp review flow, rating maths, owner + admin alerts
+NEW  routes/reviewsAdmin.js           /zq-admin/reviews - list, filter, hide (reverse), restore, delete
+     services/chatbotEngine.js        reviews handled first (never mistaken for a search / city / menu number);
+                                      order ratings saved as reviews; "My Reviews" shows the real reviews
+     services/sellerChat.js           menu row renamed "⭐ Reviews & rating" (was a dead-end stub)
+     services/tutorSearch.js          ⭐ Reviews under the tutor profile
+     services/bikerDispatch.js        ⭐ Reviews on the rider profile; delivery ratings + notes saved as reviews
+     services/schoolFAQ.js            school smart-link profile: rating line + ⭐ Reviews
+     services/schoolSearch.js         school search result: ⭐ Reviews
+     services/adminActivity.js        new "⭐ Reviews" alert type with a "🚫 Hide review" button
+     models/adminAlertPref.js         review alerts on/off
+     models/searchCommandLog.js       "review" flow
+     routes/supplierAdmin.js          ⭐ Reviews in the menu, on each supplier page, Search Logs filter
+     routes/adminActivityAdmin.js     review colour on the Live Activity feed
+     routes/schoolAdmin.js            ⭐ Parent Reviews panel + review link on each school page
+     routes/supplierSmartLinkAdmin.js ⭐ Review Link card on the seller Smart Link page
 
-## .env (optional - defaults already use your two numbers)
-ZQ_ADMIN_ALERT_PHONES=263771446827,263789901058
-ZQ_ADMIN_ALERT_HOURLY_CAP=60
-ZQ_ADMIN_ALERT_TEMPLATE=zq_admin_activity      # only after Meta approves it
+No server.js change. No migration: existing star ratings are kept as a baseline the first
+time a profile gets a written review.
 
 ## Restart
 pm2 restart cripfcnt --update-env
 
-## WhatsApp 24-hour rule
-WhatsApp only delivers free-text bot messages to a number that messaged the bot in the last 24h.
-- Quick way: send "alerts" to the bot from each number once a day.
-- Permanent way: in Meta WhatsApp Manager create a UTILITY template named zq_admin_activity (English), body:
-  New ZimQuote activity: {{1}} Details: {{2}} Customer: {{3}} Open: {{4}} This is an automated alert from ZimQuote.
-  Once approved, set ZQ_ADMIN_ALERT_TEMPLATE and restart. The Live Activity page shows each number's status.
+## .env (optional)
+ZQ_ADMIN_ALERT_TEMPLATE=zq_admin_activity      # once Meta approves your admin template
+ZQ_REVIEW_TEMPLATE=zq_new_review              # once Meta approves the owner template below
 
-## Commands (from either admin number to the bot)
-alerts        status
-alerts off    stop WhatsApp alerts (web feed keeps running)
-alerts on     resume
-alerts 2h     pause 2 hours (also 30m, 4h...)
+## Owner template (Meta → Message templates → Create)
+Category: Utility · Name: zq_new_review · Language: English (en) · Numbered variables · No header, no buttons
+Body:
+  New review for {{1}} on ZimQuote.
 
-## Test after deploy
-1. From a non-admin phone: search "cement", open a seller, request a quote, tap Bikers.
-2. /zq-admin/activity shows each row within ~5s; other admin pages show a toast.
-3. Both phones get WhatsApp alerts (if inside the 24h window or the template is live).
+  Rating: {{2}}
+  Comment: {{3}}
+
+  Your overall rating is now {{4}}.
+
+  Reply REVIEWS to see all your reviews. This is an automated account notice from ZimQuote.
+Samples: {{1}} Mama Bakers · {{2}} 4/5 · {{3}} Fresh bread and friendly staff · {{4}} 4.3/5 from 12 ratings
+
+Until it is approved, owners who messaged the bot in the last 24h get the full alert with buttons;
+others get a plain text attempt.
+
+## Test after deploy (from a phone that is NOT the seller's)
+1. Open a seller smart link → menu → ⭐ Reviews & rating → tap ⭐⭐⭐⭐⭐ → type a comment.
+2. Seller's phone gets "New review…"; your admin phones get "⭐ 5/5 for …" with 🚫 Hide review.
+3. Tap 🚫 Hide review → the rating drops back; /zq-admin/reviews shows it as hidden → ↩️ Restore.
+4. Tutor profile, rider profile and school link each show ⭐ Reviews.
+5. Seller types "reviews" → sees their reviews + review link.
+6. Send yourself the review link from a supplier's Smart Link page and open it.

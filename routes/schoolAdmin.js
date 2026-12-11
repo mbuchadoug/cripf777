@@ -1297,6 +1297,15 @@ router.get("/schools/:id", requireSupplierAdmin, async (req, res) => {
             <p style="font-size:11px;color:var(--muted);margin-top:4px">⚠ Max file size: 10MB. Keep PDFs under 5MB for best WhatsApp delivery.</p>
           </div>
 
+        <!-- ── REVIEWS (services/reviews.js) ──────────────── -->
+        <div class="panel" style="border-left:4px solid #ca8a04">
+          <div class="panel-head" style="margin-bottom:4px"><h3>⭐ Parent Reviews</h3>
+            <a href="/zq-admin/reviews?target=${school._id}" class="btn btn-sm" style="background:#ca8a04;color:#fff">Manage reviews →</a></div>
+          <p style="font-size:13px;margin:4px 0 8px">Rating: <strong>${(school.reviewCount || 0) > 0 ? Number(school.rating || 0).toFixed(1) + "/5 from " + school.reviewCount + " rating" + (school.reviewCount === 1 ? "" : "s") : "no ratings yet"}</strong></p>
+          <p style="font-size:12px;color:#64748b;margin-bottom:6px">Review link - send to parents (opens WhatsApp on the school's reviews, one tap to rate):</p>
+          <code style="display:block;word-break:break-all;background:#f8fafc;padding:8px 10px;border-radius:6px;font-size:11px">https://wa.me/${esc(String(process.env.WHATSAPP_BOT_NUMBER || "263771143904").replace(/\D/g, ""))}?text=${encodeURIComponent("ZQ:REVIEW:" + String(school._id))}</code>
+        </div>
+
         <!-- ── SMART LINK CARD ────────────────────────────── -->
         <div class="panel" style="border:2px solid #bbf7d0;background:#f0fdf4">
           <div class="panel-head" style="margin-bottom:4px">

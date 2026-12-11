@@ -17,7 +17,7 @@ import {
   ACTIVITY_TYPES, adminAlertPhones, getAlertPrefs, saveAlertPrefs, lastInboundAt, displayPhone
 } from "../services/adminActivity.js";
 
-const TYPE_COLOR = { search: "blue", quote: "purple", biker: "orange", view: "teal" };
+const TYPE_COLOR = { search: "blue", quote: "purple", biker: "orange", view: "teal", review: "yellow" };
 const fmt = d => d ? new Date(d).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Africa/Harare" }) : "-";
 
 function item(l) {
@@ -155,7 +155,7 @@ ${req.query.error ? `<div class="alert red" style="margin-bottom:14px">❌ ${esc
   var feed = document.getElementById("feed");
   var type = ${JSON.stringify(type)};
   var last = ${JSON.stringify(rows[0] ? new Date(rows[0].createdAt).toISOString() : new Date().toISOString())};
-  var colors = { search:"blue", quote:"purple", biker:"orange", view:"teal" };
+  var colors = { search:"blue", quote:"purple", biker:"orange", view:"teal", review:"yellow" };
   var labels = ${JSON.stringify(Object.fromEntries(Object.entries(ACTIVITY_TYPES).map(([k, v]) => [k, v.icon + " " + v.label])))};
   var sound = true;
   try { sound = localStorage.getItem("zqActSound") !== "0"; localStorage.setItem("zqActUnseen", "0"); localStorage.setItem("zqActLast", last); } catch (e) {}

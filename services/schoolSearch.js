@@ -1757,7 +1757,13 @@ ${rating}
   buttons.push({ id: `school_apply_${schoolId}`,  title: "📝 Apply Online" });
   buttons.push({ id: `school_enquiry_${schoolId}`, title: "✉️ Send Enquiry" });
 
-  return sendButtons(from, { text: detailText, buttons });
+  await sendButtons(from, { text: detailText, buttons });
+  // ⭐ Reviews (services/reviews.js)
+  try {
+    const { sendReviewsStrip } = await import("./reviews.js");
+    await sendReviewsStrip(from, "c", String(school._id), { name: school.schoolName, rating: school.rating, count: school.reviewCount });
+  } catch (_) {}
+  return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

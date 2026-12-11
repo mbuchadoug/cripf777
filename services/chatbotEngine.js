@@ -3634,6 +3634,16 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
   catch (err) { console.error("[FIRST-TIME SESSION CHECK]", err.message); }
   // ─────────────────────────────────────────────────────────────────────────
 
+  // ── REVIEWS (services/reviews.js) - runs before search / city / number replies,
+  // so "⭐ Reviews" taps, star ratings and typed review comments are never taken
+  // as a search, a city or a menu number. Returns false for anything else.
+  if (!hasImage) {
+    try {
+      const { handleReviewMessage } = await import("./reviews.js");
+      if (await handleReviewMessage({ from, action })) return;
+    } catch (err) { console.error("[REVIEWS INTERCEPT]", err.message); }
+  }
+
   const text = typeof action === "string" ? action.trim() : "";
   const al = text.toLowerCase();
   const a = typeof action === "string" ? action.trim().toLowerCase() : "";
@@ -15622,6 +15632,10 @@ Or one amount if all terms are equal: *900*`
 if (a === "school_my_reviews") {
   const school = await SchoolProfile.findOne({ phone });
   if (!school) return sendMainMenu(from);
+  try {
+    const { showOwnerReviews } = await import("./reviews.js");
+    return showOwnerReviews(from, "c", String(school._id));
+  } catch (_rvErr) { console.warn("[SCHOOL MY REVIEWS]", _rvErr.message); }
   const { sendSchoolAccountMenu } = await import("./metaMenus.js");
   if (!school.reviewCount) {
     await sendText(from,
@@ -16672,6 +16686,12 @@ if (a === "sup_my_reviews") {
     await sendText(from, "🔒 *Activate your listing first to view reviews.*");
     return sendSupplierUpgradeMenu(from, supplier.tier);
   }
+
+  // Written reviews + rating, and the shareable "rate us" link (services/reviews.js)
+  try {
+    const { showOwnerReviews } = await import("./reviews.js");
+    return showOwnerReviews(from, "s", String(supplier._id));
+  } catch (_rvErr) { console.warn("[SUP MY REVIEWS]", _rvErr.message); }
 
   if (!supplier.reviewCount) {
       return sendButtons(from, {
@@ -22769,11 +22789,23 @@ _Type *cancel* to go back._`
         await order.save();
         const supplier = await SupplierProfile.findOne({ phone: order.supplierPhone });
         if (supplier) {
-          const totalRatings = supplier.reviewCount + 1;
-          supplier.rating = ((supplier.rating * supplier.reviewCount) + rating) / totalRatings;
-          supplier.reviewCount = totalRatings;
-          await supplier.save();
-          await updateSupplierCredibility(supplier._id);
+          // Saved as a verified review (one per order): the profile rating is
+          // recalculated from reviews, the seller + admins are alerted, and an
+          // admin can hide it later. Falls back to the old running average.
+          let _rv = null;
+          try {
+            const { recordReview, notifyReview } = await import("./reviews.js");
+            _rv = await recordReview({ targetType: "supplier", targetId: supplier._id, reviewerPhone: from,
+              rating, refKey: `order:${order._id}`, source: "order", verified: true });
+            if (_rv?.review?._id) notifyReview(_rv.review._id).catch(() => {});
+          } catch (_rvErr) { console.warn("[ORDER RATING → REVIEW]", _rvErr.message); }
+          if (!_rv) {
+            const totalRatings = supplier.reviewCount + 1;
+            supplier.rating = ((supplier.rating * supplier.reviewCount) + rating) / totalRatings;
+            supplier.reviewCount = totalRatings;
+            await supplier.save();
+            await updateSupplierCredibility(supplier._id);
+          }
         }
       }
       await sendText(from, "⭐ Thanks for your rating!");
