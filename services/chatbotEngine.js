@@ -3997,6 +3997,53 @@ a.startsWith("sup_load_preset_") ||
       a.startsWith("stock_period_")
     
     );
+
+  // ── FIRST MESSAGE EVER → WELCOME + MAIN MENU (before every other handler) ──
+  // Whatever a brand-new person types first ("hi", "cement", "1", a photo…) they
+  // get the short welcome guide and the main menu - nothing else can catch it.
+  // Left alone, so shared links still open what they point to:
+  //   • deep links  - ZQ:S:…, ZQ:SUPPLIER:…, ZQ:SCHOOL:…, ZQ:GROUP:…, ZQ:REVIEW:…,
+  //                   ZQ:RIDER:…, ZQ:BR:…, apply:…, zqg_/zqsg_/zqtg_ group taps
+  //   • link words  - "Bikers [city]", "Request a biker", "Become a rider",
+  //                   "Quote" (Quote Desk link), "JOIN" (team invite link)
+  //   • button taps - e.g. a seller tapping a template button on their first reply
+  //   • people who already own a listing (seller / tutor / rider / school), e.g.
+  //     registered by the admin, so their first reply keeps working
+  // The later "FIRST-TIME USER" blocks stay as a safety net (they no longer fire
+  // because the session created here marks the person as welcomed).
+  if (!isMetaAction && (_isFirstEverMessage || !_hadPriorSession)) {
+    const _ft = String(text || "");
+    const _isLinkText =
+      /^(zq:|apply:|zqg_|zqsg_|zqtg_|view_and_quote)/i.test(_ft) ||
+      /\bZQ:[A-Z]/i.test(_ft) ||
+      /^(?:hi\s+|hello\s+)?(?:zimquote\s+)?bikers\b/i.test(_ft) ||
+      /^(request a biker|become a rider|quote|join)[\s!.]*$/i.test(_ft);
+    if (!_isLinkText) {
+      let _ownsListing = false;
+      try {
+        const [_sp, _sc] = await Promise.all([
+          findSupplierByPhone(phone).catch(() => null),
+          SchoolProfile.exists({ $or: [{ phone }, { notificationContacts: phone }] }).catch(() => null)
+        ]);
+        _ownsListing = !!(_sp || _sc);
+      } catch (_) {}
+      if (!_ownsListing) {
+        try {
+          await UserSession.findOneAndUpdate(
+            { phone },
+            { $set: { phone, "tempData.welcomedAt": new Date() } },
+            { upsert: true }
+          );
+        } catch (_wsErr) { console.warn("[FIRST MESSAGE] session:", _wsErr.message); }
+        console.log("[FIRST MESSAGE] welcome + main menu →", phone, "| first msg:", _ft.slice(0, 80) || (hasImage ? "(image)" : "(empty)"));
+        try {
+          const { WELCOME_GUIDE } = await import("./navigation.js");
+          await sendText(from, WELCOME_GUIDE);
+        } catch (_wgErr) { console.warn("[WELCOME GUIDE]", _wgErr.message); }
+        return sendMainMenu(from);
+      }
+    }
+  }
   // ── Parse skip / edit commands ────────────────────────────────────────────
   // Supports: "skip 3,7,15"  "edit 1x5, 3x15"  "skip 3 edit 1x5"
   function _parseEditSkip(inputText, draftItems) {
