@@ -181,7 +181,7 @@ export function publicationCompleteHtml(doc, opts = {}) {
 
   const title    = firstStr(meta.title, doc.title, "Research Publication");
   const subtitle = firstStr(meta.subtitle, doc.subtitle);
-  const series   = firstStr(meta.series, doc.series, "CRIPFCnt — Research & Publications");
+  const series   = firstStr(meta.series, doc.series, "CRIPFCnt- Research & Publications");
   const author   = firstStr(meta.founder, meta.author, doc.author, doc.founder, "Donald Mataranyika");
   const date     = firstStr(meta.assessment_date, meta.date, meta.publication_date, doc.assessment_date, doc.date);
 

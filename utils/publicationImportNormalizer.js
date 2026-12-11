@@ -3,15 +3,15 @@
 // FLEXIBLE PUBLICATION IMPORT NORMALIZER
 //
 // Accepts a research / publication in ANY shape (object or pasted JSON/text) and
-// derives the fields the Publication model needs — WITHOUT dropping anything and
+// derives the fields the Publication model needs- WITHOUT dropping anything and
 // WITHOUT ever rejecting a readable document.
 //
 // Mirrors the proven SCOI normalizer design:
-//   1. NON-DESTRUCTIVE  — never overwrites a field that is already present.
-//   2. FULL FIDELITY    — the complete original is preserved verbatim in `raw`
+//   1. NON-DESTRUCTIVE - never overwrites a field that is already present.
+//   2. FULL FIDELITY   - the complete original is preserved verbatim in `raw`
 //                         (and preview in `previewRaw`); the generic renderer
 //                         (publicationCompleteHtml) displays those.
-//   3. NEVER SKIP       — title, slug and price are ALWAYS produced.
+//   3. NEVER SKIP      - title, slug and price are ALWAYS produced.
 //
 // Price rule (per spec): metadata.price (dollars) → cents; if null/absent the
 // default DEFAULT_PRICE_CENTS ($9.99) is used.
@@ -63,8 +63,8 @@ function derivePriceCents(src, meta) {
 
 /**
  * normalizePublication(input, { previewInput })
- *   input         : the FULL (paid) document — object, or JSON/plain-text string
- *   previewInput  : OPTIONAL preview document — object or JSON/plain-text string
+ *   input         : the FULL (paid) document- object, or JSON/plain-text string
+ *   previewInput  : OPTIONAL preview document- object or JSON/plain-text string
  *
  * returns { record, raw, previewRaw, priceCents, warnings[] }
  *   record: fields to set on the Publication model
@@ -80,7 +80,7 @@ export function normalizePublication(input, { previewInput } = {}) {
     if (!text) return null;
     try { return JSON.parse(text); }
     catch {
-      warnings.push(`${label} was not valid JSON — imported as plain text.`);
+      warnings.push(`${label} was not valid JSON- imported as plain text.`);
       const firstLine = (text.split("\n").find((l) => l.trim()) || "Imported Publication").trim();
       return { metadata: { title: firstLine.slice(0, 160) }, body: text };
     }
@@ -106,7 +106,7 @@ export function normalizePublication(input, { previewInput } = {}) {
     full.name, "Untitled Research Publication");
 
   record.subtitle = firstStr(meta.subtitle, full.subtitle) || undefined;
-  record.series   = firstStr(meta.series, full.series) || "CRIPFCnt — Research & Publications";
+  record.series   = firstStr(meta.series, full.series) || "CRIPFCnt- Research & Publications";
   record.author   = firstStr(meta.founder, meta.author, full.author, full.founder) || "Donald Mataranyika";
 
   // ── slug ─────────────────────────────────────────────────────────────────────
@@ -133,14 +133,14 @@ export function normalizePublication(input, { previewInput } = {}) {
   const priceCents = derivePriceCents(full, meta);
   record.priceCents = priceCents;
   record.currency = firstStr(meta.currency, full.currency) || "usd";
-  warnings.push(`Price set to $${(priceCents / 100).toFixed(2)}${meta.price == null ? " (default — none supplied)" : ""}.`);
+  warnings.push(`Price set to $${(priceCents / 100).toFixed(2)}${meta.price == null ? " (default- none supplied)" : ""}.`);
 
   // ── status (never auto-publish) ──────────────────────────────────────────────
   record.status = "draft";
   record.raw = raw;
   record.previewRaw = previewRaw;
 
-  if (!preview) warnings.push("No preview document supplied — an auto-preview (cover + abstract + keywords) will be shown publicly.");
+  if (!preview) warnings.push("No preview document supplied- an auto-preview (cover + abstract + keywords) will be shown publicly.");
   if (Array.isArray(full.sections)) warnings.push(`${full.sections.length} section(s) preserved via raw.`);
 
   return { record, raw, previewRaw, priceCents, warnings };

@@ -1,4 +1,4 @@
-# Publications / Research subsystem — integration (cripfcnt.com)
+# Publications / Research subsystem- integration (cripfcnt.com)
 
 Everything here is **additive**. It adds new files, two router mounts, and one
 `if` branch in the Stripe webhook. It does **not** touch SCOI, subscriptions,
@@ -27,14 +27,14 @@ installs.
 
 ---
 
-## 2. server.js — add 2 imports (near your other route imports, ~line 101)
+## 2. server.js- add 2 imports (near your other route imports, ~line 101)
 
 ```js
 import publicationsRoutes from "./routes/publications.js";
 import adminPublicationsRoutes from "./routes/admin_publications.js";
 ```
 
-## 3. server.js — add 2 mounts (AFTER passport/session + body parsers; put them
+## 3. server.js- add 2 mounts (AFTER passport/session + body parsers; put them
 right next to `app.use(foundersRoutes)`)
 
 ```js
@@ -45,12 +45,12 @@ app.use(adminPublicationsRoutes);  // /admin/publications ...
 > Order note: these must come **after** `app.use(passport.session())` (so
 > `req.user` exists) and after the JSON/urlencoded body parsers (so the price
 > form posts). Mounting beside `foundersRoutes` satisfies both. They define
-> their own full paths, so a root mount (no prefix) is correct — the same
+> their own full paths, so a root mount (no prefix) is correct- the same
 > pattern as `app.use(foundersRoutes)`.
 
 ---
 
-## 4. routes/stripe_webhook.js — add ONE branch
+## 4. routes/stripe_webhook.js- add ONE branch
 
 At the top, add the import:
 
@@ -74,7 +74,7 @@ other `meta.type` branches, add:
 
 That's the whole webhook change. (Even without it, purchases still complete:
 the `/research/:slug/read` page verifies the Stripe session server-side as a
-fallback — exactly like your SCOI success page. The webhook just makes it
+fallback- exactly like your SCOI success page. The webhook just makes it
 instant and generates the PDF ahead of time.)
 
 ---
@@ -125,4 +125,4 @@ fetch('/api/research/featured?limit=6').then(r=>r.json()).then(items=>{
 ```
 
 (If `#latest-research` shows nothing, you simply have no **published**
-publications yet — drafts don't appear publicly.)
+publications yet- drafts don't appear publicly.)

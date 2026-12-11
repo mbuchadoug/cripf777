@@ -100,7 +100,7 @@ import scoiCheckoutRoutes from "./routes/scoi_checkout.js";
 // ── FOUNDERS 100 - institutional research access membership (additive) ──
 import foundersRoutes from "./routes/founders.js";
 
-// ── PUBLICATIONS / RESEARCH (additive — separate from SCOI) ──
+// ── PUBLICATIONS / RESEARCH (additive- separate from SCOI) ──
 import publicationsRoutes from "./routes/publications.js";
 import adminPublicationsRoutes from "./routes/admin_publications.js";
 

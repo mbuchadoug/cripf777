@@ -3,8 +3,8 @@
 // Renders a Publication to a professional, flexible PDF using Puppeteer.
 //
 // Unlike the SCOI generator this is SELF-CONTAINED: it builds a full HTML
-// document directly from publicationCompleteHtml(raw) — no Handlebars view is
-// required — so it keeps working no matter how the JSON template changes.
+// document directly from publicationCompleteHtml(raw)- no Handlebars view is
+// required- so it keeps working no matter how the JSON template changes.
 //
 // Uses the SAME Chrome launch flags proven to work on the CRIPFCnt server
 // (the --single-process / --no-zygote flags are deliberately NOT used because
@@ -36,7 +36,7 @@ function buildHtmlDocument(pub, mode) {
  */
 export async function generatePublicationPdf({ pub, mode = "full" } = {}) {
   const safe = typeof pub.toObject === "function" ? pub.toObject({ getters: true }) : pub;
-  if (!safe || !safe._id) throw new Error("Invalid publication object — missing _id");
+  if (!safe || !safe._id) throw new Error("Invalid publication object- missing _id");
 
   const baseDir = path.join(process.cwd(), "public", "docs", "publications");
   await fs.promises.mkdir(baseDir, { recursive: true });
@@ -52,7 +52,7 @@ export async function generatePublicationPdf({ pub, mode = "full" } = {}) {
   try { puppeteer = (await import("puppeteer")).default; }
   catch {
     try { puppeteer = (await import("puppeteer-core")).default; }
-    catch { throw new Error("Puppeteer not installed — run: npm install puppeteer"); }
+    catch { throw new Error("Puppeteer not installed- run: npm install puppeteer"); }
   }
 
   const browser = await puppeteer.launch({

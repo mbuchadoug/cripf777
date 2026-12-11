@@ -16,10 +16,10 @@ const PublicationSchema = new mongoose.Schema({
   // ── Display identity (shown on cards, cover, PDF filename, Stripe product) ──
   title:    { type: String, required: true },
   subtitle: String,
-  series:   { type: String, default: "CRIPFCnt — Research & Publications" },
+  series:   { type: String, default: "CRIPFCnt- Research & Publications" },
   author:   { type: String, default: "Donald Mataranyika" },
 
-  // URL identity — unique, used for /research/:slug
+  // URL identity- unique, used for /research/:slug
   slug: { type: String, required: true, unique: true, index: true },
 
   assessmentDate: String,        // free-form display date

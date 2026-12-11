@@ -125,7 +125,7 @@ router.get("/admin/publications/new", ensureAdmin, (req, res) => {
   const body = `
     <p><a class="muted" href="/admin/publications">← Back to list</a></p>
     <h1>Upload a publication</h1>
-    <p class="lede">Provide the <strong>full (paid)</strong> research, and optionally a <strong>preview</strong> teaser. Each can be a <code>.json</code> file or pasted JSON. Templates are flexible — any structure is preserved and rendered.</p>
+    <p class="lede">Provide the <strong>full (paid)</strong> research, and optionally a <strong>preview</strong> teaser. Each can be a <code>.json</code> file or pasted JSON. Templates are flexible- any structure is preserved and rendered.</p>
     <div class="hint">If you don't supply a preview, readers see an auto-generated teaser (cover + abstract + keywords). Price defaults to <strong>${esc(money(999))}</strong> when your JSON has none; you can change it anytime.</div>
     <form class="card" method="POST" action="/admin/publications" enctype="multipart/form-data">
       <div class="row2">
@@ -199,7 +199,7 @@ router.get("/admin/publications/:id", ensureAdmin, async (req, res) => {
 
     const body = `
       <p><a class="muted" href="/admin/publications">← Back to list</a></p>
-      ${req.query.created ? `<div class="flash">✅ Publication imported. It's a <strong>draft</strong> — click Publish when ready.</div>` : ""}
+      ${req.query.created ? `<div class="flash">✅ Publication imported. It's a <strong>draft</strong>- click Publish when ready.</div>` : ""}
       <h1>${esc(pub.title)}</h1>
       <p class="lede">${esc(pub.subtitle || "")}</p>
       <div class="card">
@@ -220,7 +220,7 @@ router.get("/admin/publications/:id", ensureAdmin, async (req, res) => {
       <div style="border:1px solid var(--ln);border-radius:14px;overflow:hidden;margin-bottom:30px">${previewHtml}</div>
       <h2 style="font-size:1.1rem">Full research (paid)</h2>
       <div style="border:1px solid var(--ln);border-radius:14px;overflow:hidden">${fullHtml}</div>`;
-    res.send(shell(`${pub.title} — Admin`, body));
+    res.send(shell(`${pub.title}- Admin`, body));
   } catch (err) {
     console.error("[admin publication view]", err);
     res.status(500).send("Failed to load");

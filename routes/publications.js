@@ -1,7 +1,7 @@
 // routes/publications.js
 // ─────────────────────────────────────────────────────────────────────────────
 // PUBLIC Publications / Research subsystem + Stripe-gated download.
-// Completely additive — new paths under /research and /api/research, a new
+// Completely additive- new paths under /research and /api/research, a new
 // Stripe metadata.type ("publication_purchase"), new collections. Nothing in
 // SCOI, subscriptions, grocery, founders or 8QT is touched.
 //
@@ -31,7 +31,7 @@ const money = (c) => `$${((c || 0) / 100).toFixed(2)}`;
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-// ── Shared page shell (self-contained — no layout/partial dependency) ─────────
+// ── Shared page shell (self-contained- no layout/partial dependency) ─────────
 function shell(title, body, opts = {}) {
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -112,7 +112,7 @@ router.get("/research", async (req, res) => {
       <h1 class="pagehead">Research &amp; Publications</h1>
       <p class="pagelede">Comparative intellectual research and structured reports. Read the preview free; unlock the full report with a one-time purchase.</p>
       ${pubs.length ? `<div class="grid">${cards}</div>` : `<div class="empty">No publications yet. Check back soon.</div>`}`;
-    res.send(shell("Research & Publications — CRIPFCnt", body, { user: req.user }));
+    res.send(shell("Research & Publications- CRIPFCnt", body, { user: req.user }));
   } catch (err) {
     console.error("[publications listing]", err);
     res.status(500).send("Failed to load research");
@@ -156,7 +156,7 @@ router.get("/research/mine", ensureAuth, async (req, res) => {
     }).join("");
     const body = `<h1 class="pagehead">My Library</h1>
       ${purchases.length ? `<div class="grid">${cards}</div>` : `<div class="empty">You haven't unlocked any research yet. <a href="/research">Browse research →</a></div>`}`;
-    res.send(shell("My Library — CRIPFCnt Research", body, { user: req.user }));
+    res.send(shell("My Library- CRIPFCnt Research", body, { user: req.user }));
   } catch (err) {
     console.error("[research mine]", err);
     res.status(500).send("Failed to load your library");
@@ -189,7 +189,7 @@ router.get("/research/:slug", async (req, res) => {
          </div>`;
 
     const body = `${cta}${previewHtml}${cta}`;
-    res.send(shell(`${pub.title} — CRIPFCnt Research`, body, { user: req.user }));
+    res.send(shell(`${pub.title}- CRIPFCnt Research`, body, { user: req.user }));
   } catch (err) {
     console.error("[publication preview]", err);
     res.status(500).send("Failed to load research");
@@ -284,7 +284,7 @@ router.get("/research/:slug/read", ensureAuth, async (req, res) => {
 
     let owned = await hasPurchased(req.user._id, pub._id);
 
-    // Fallback: webhook may not have fired yet — verify the session server-side.
+    // Fallback: webhook may not have fired yet- verify the session server-side.
     if (!owned && req.query.session_id) {
       try {
         const session = await stripe.checkout.sessions.retrieve(req.query.session_id);
@@ -301,7 +301,7 @@ router.get("/research/:slug/read", ensureAuth, async (req, res) => {
     const fullHtml = publicationCompleteHtml(pub.raw || pub.previewRaw || {}, { mode: "full" });
     const bar = `<div class="cta"><div style="font-weight:700;color:var(--navy)">Full research unlocked</div>
       <a class="btn" href="/research/${esc(pub.slug)}/download">Download PDF</a></div>`;
-    res.send(shell(`${pub.title} — CRIPFCnt Research`, `${bar}${fullHtml}${bar}`, { user: req.user }));
+    res.send(shell(`${pub.title}- CRIPFCnt Research`, `${bar}${fullHtml}${bar}`, { user: req.user }));
   } catch (err) {
     console.error("[publication read]", err);
     res.status(500).send("Failed to load research");
