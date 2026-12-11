@@ -474,6 +474,7 @@
       <a href="/#framework" class="cx-hide">Framework</a>
       <a href="/courses">Courses</a>
       <a href="/scoi" class="cx-hide">SCOI</a>
+      <a href="/research" class="cx-hide">Research</a>
       <a href="/lms" class="cx-hide">Learning</a>
       <a href="/about" class="cx-hide">About</a>
       <a href="/courses" class="cx-cta">Enrol now</a>
@@ -642,6 +643,54 @@
 
     <div style="text-align:center; margin-top:3rem;">
       <a href="/scoi" class="btn btn-gold" style="display:inline-block;">View All {{totalAuditCount}} Reports →</a>
+    </div>
+  </div>
+</section>
+{{/if}}
+
+<!-- ── RESEARCH & PUBLICATIONS ─────────────────────────────────────────
+     Shows up to 3 published publications. The server passes `featuredPublications`.
+     The full library lives at /research. Preview is free; full report is paid.
+-->
+{{#if featuredPublications.length}}
+<section class="audits-section" id="research" style="background:var(--light-gray);">
+  <div class="section-container">
+    <div class="audits-section-header">
+      <div class="header-left">
+        <div class="section-label">Research &amp; Publications</div>
+        <h2 class="section-title" style="margin-bottom:0.75rem;">Latest Research</h2>
+        <p style="color:var(--dark-gray); font-size:1rem; line-height:1.65; max-width:560px;">
+          Comparative intellectual research and structured reports authored by Donald Mataranyika.
+          Read the preview free &mdash; unlock the full report, scorecards and references as a downloadable PDF.
+        </p>
+      </div>
+      <a href="/research" class="view-all-link">Browse all research &rarr;</a>
+    </div>
+
+    <div class="audits-carousel">
+      {{#each featuredPublications}}
+      <article class="audit-card reveal">
+        <a href="/research/{{this.slug}}" class="audit-card-header" style="display:block; text-decoration:none;">
+          <div class="audit-kind-badge special">Research</div>
+          <h3 class="audit-card-title">{{this.title}}</h3>
+          {{#if this.subtitle}}<div class="audit-card-window">{{this.subtitle}}</div>{{/if}}
+        </a>
+        <div class="audit-card-body">
+          <p style="font-size:0.9rem; color:var(--dark-gray); line-height:1.6;">{{this.abstractSnippet}}</p>
+        </div>
+        <div class="audit-card-footer">
+          <div>
+            <span class="audit-price">${{this.displayPrice}}</span>
+            <span class="audit-price-label">full research</span>
+          </div>
+          <a href="/research/{{this.slug}}" class="btn-audit-buy">Read preview &rarr;</a>
+        </div>
+      </article>
+      {{/each}}
+    </div>
+
+    <div style="text-align:center; margin-top:3rem;">
+      <a href="/research" class="btn btn-gold" style="display:inline-block;">Browse all research &rarr;</a>
     </div>
   </div>
 </section>
@@ -983,6 +1032,7 @@
           <li><a href="/about#pillars">Eight Pillars</a></li>
           <li><a href="/services">Services</a></li>
           <li><a href="/scoi">SCOI Audits</a></li>
+          <li><a href="/research">Research &amp; Publications</a></li>
         </ul>
       </div>
       <div>

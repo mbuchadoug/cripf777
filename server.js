@@ -875,10 +875,33 @@ app.get("/", async (req, res) => {
       console.warn("[Homepage videos]", vidErr.message);
     }
 
+    // ── Featured Publications / Research (additive; own try/catch so it can
+    //    never break the homepage) ─────────────────────────────────────────
+    let featuredPublications = [];
+    try {
+      const Publication = (await import("./models/publication.js")).default;
+      const pubs = await Publication.find({ status: "published" })
+        .sort({ createdAt: -1 }).limit(3).lean();
+      featuredPublications = pubs.map(p => {
+        const a = (p.abstract || "").trim();
+        return {
+          slug:            p.slug,
+          title:           p.title,
+          subtitle:        p.subtitle || "",
+          series:          p.series || "Research",
+          abstractSnippet: a.length > 170 ? a.slice(0, 170).trim() + "…" : a,
+          displayPrice:    ((p.priceCents || 999) / 100).toFixed(2),
+        };
+      });
+    } catch (pubErr) {
+      console.warn("[Homepage publications]", pubErr.message);
+    }
+
     renderPage(res, "website/index", req, "/", {
       featuredAudits,
       totalAuditCount: specialTotal + placementTotal,
       featuredVideos,
+      featuredPublications,
     });
   } catch (err) {
     console.error("[Homepage]", err);
@@ -886,6 +909,7 @@ app.get("/", async (req, res) => {
       featuredAudits: [],
       totalAuditCount: 0,
       featuredVideos: [],
+      featuredPublications: [],
     });
   }
 });
