@@ -1,33 +1,43 @@
-# ZimQuote: interest groups for targeted broadcasts
+# ZimQuote - Admin Live Activity (search, quote, biker, profile-view alerts)
 
-Built on the exact supplierAdmin.js / chatbotEngine.js you uploaded (your current server files).
-The current Broadcast Hub works as before; this adds a 4th audience option and an Audiences page.
+## Files (copy over the server copies in /var/www/cripf777)
+models/searchCommandLog.js        (new enum values + index - existing logs untouched)
+models/adminAlertPref.js          NEW
+services/adminActivity.js         NEW - one hub: logs to Search Logs + WhatsApps the admins
+services/searchCommandLogger.js   no-result searches raise an alert
+services/sellerSearchList.js      product / category searches
+services/schoolSearch.js          school searches
+services/tutorSearch.js           tutor searches
+services/bikerDispatch.js         biker hub visits, biker requests, rider profile views
+services/quoteDesk.js             quote requests -> activity feed; both numbers get Quote Desk alerts
+services/schoolNotifications.js   school profile views
+services/supplierNotifications.js supplier / tutor profile views
+services/chatbotEngine.js         records admin messages (24h window) + "alerts" commands
+routes/adminActivityAdmin.js      NEW - /zq-admin/activity page, feed, settings
+routes/supplierAdmin.js           nav item, live toasts on every admin page, Search Logs type filters
 
-## Files (/var/www/cripf777)
-NEW      services/audienceSegments.js   groups people by interest, Claude classification, opt-outs
-NEW      routes/audienceAdmin.js        /zq-admin/audiences + the Broadcast Hub panel
-REPLACE  routes/supplierAdmin.js        +🎯 Interest groups in Broadcast Hub Step 1, 🎯 Audiences in the sidebar,
-                                        opted-out numbers dropped from every broadcast mode
-REPLACE  services/chatbotEngine.js      replies to UNSUBSCRIBE / SUBSCRIBE
+## .env (optional - defaults already use your two numbers)
+ZQ_ADMIN_ALERT_PHONES=263771446827,263789901058
+ZQ_ADMIN_ALERT_HOURLY_CAP=60
+ZQ_ADMIN_ALERT_TEMPLATE=zq_admin_activity      # only after Meta approves it
 
-    pm2 restart cripfcnt --update-env
+## Restart
+pm2 restart cripfcnt --update-env
 
-No new packages. Groups build automatically 3 minutes after start and every 6 hours
-(or press 🔄 Rebuild on /zq-admin/audiences).
+## WhatsApp 24-hour rule
+WhatsApp only delivers free-text bot messages to a number that messaged the bot in the last 24h.
+- Quick way: send "alerts" to the bot from each number once a day.
+- Permanent way: in Meta WhatsApp Manager create a UTILITY template named zq_admin_activity (English), body:
+  New ZimQuote activity: {{1}} Details: {{2}} Customer: {{3}} Open: {{4}} This is an automated alert from ZimQuote.
+  Once approved, set ZQ_ADMIN_ALERT_TEMPLATE and restart. The Live Activity page shows each number's status.
 
-.env (optional)
-    ANTHROPIC_API_KEY=...         already set for search - enables "🤖 Classify with Claude"
-    ZQ_AI_MODEL=claude-haiku-5-5  same model setting as the search
-    ZQ_AUDIENCE_AUTOBUILD=off     only if you want manual rebuilds
+## Commands (from either admin number to the bot)
+alerts        status
+alerts off    stop WhatsApp alerts (web feed keeps running)
+alerts on     resume
+alerts 2h     pause 2 hours (also 30m, 4h...)
 
-## Use it
-1. /zq-admin/audiences → 🔄 Rebuild now (first time) → check the group sizes.
-2. Press 🤖 Classify with Claude so the searches the rules couldn't place get sorted
-   (300 most common per run). Fix any by hand in "Searches nobody could place yet".
-3. Press 📣 Broadcast on a group (or Broadcast Hub → Step 1 → 🎯 Interest groups),
-   tick groups, choose "last 90 days", "2+ times", city, buyers only → live count.
-4. Pick the template (Step 2) and send - either "Send" or the 🚀 Batch Sender (batch size,
-   auto/manual batches, pause/resume/abort, skip people who already got this template).
-
-Tip: end marketing templates with "Reply UNSUBSCRIBE to stop these messages." It protects your
-WhatsApp number's quality rating - people who unsubscribe are never messaged again.
+## Test after deploy
+1. From a non-admin phone: search "cement", open a seller, request a quote, tap Bikers.
+2. /zq-admin/activity shows each row within ~5s; other admin pages show a toast.
+3. Both phones get WhatsApp alerts (if inside the 24h window or the template is live).

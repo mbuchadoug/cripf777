@@ -62,6 +62,7 @@ import { registerCategoryAdminRoutes } from "./categoryAdmin.js";
 import { registerZqShopAdminRoutes } from "./zqShopAdmin.js";
 import { registerAudienceAdminRoutes } from "./audienceAdmin.js";          // Interest groups for targeted broadcasts             // Payment prompts, WhatsApp grocery orders, hampers         // Categories, classify sellers, search tester
 import { registerQuoteDeskAdminRoutes } from "./quoteDeskAdmin.js";
+import { registerAdminActivityRoutes } from "./adminActivityAdmin.js";
 import {
   TUTOR_SUBJECTS, TUTOR_LEVELS, TUTOR_MODES, SCHOOL_CITIES, SCHOOL_ANNUAL_PRICE
 } from "../services/schoolPlans.js";
@@ -4611,6 +4612,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
     { href: "/zq-admin/pay-requests",    label: "📲 Payment Requests",    active: t === "Payment Requests" },
     { href: "/zq-admin/grocery-orders",  label: "🛒 Grocery Orders",      active: t === "Grocery Orders" || t.startsWith("Grocery:") || t === "Grocery Packages" },
    { href: "/zq-admin/contacts",        label: "👥 Contacts",            active: isContacts },
+{ href: "/zq-admin/activity",        label: "🔔 Live Activity",       active: t === "Live Activity" },
 { href: "/zq-admin/search-logs",     label: "🔎 Search Logs",         active: isSearchLogs },
 { href: "/zq-admin/expiry",          label: "⏰ Subscriptions",       active: isExpiry },
     { href: "/zq-admin/broadcast-offer", label: "📣 Broadcast Offer",  active: isBroadcast },
@@ -4879,6 +4881,48 @@ function closeSidebar(){
 document.querySelectorAll(".sidebar-nav a").forEach(a=>{
   a.addEventListener("click",()=>{ if(window.innerWidth<=768) closeSidebar(); });
 });
+// ── Live activity: toast + desktop alert on every admin page (see /zq-admin/activity) ──
+(function(){
+  if (location.pathname.indexOf('/zq-admin/activity') === 0) return;
+  var K = 'zqActLast', last = null, unseen = 0;
+  try { last = localStorage.getItem(K); unseen = Number(localStorage.getItem('zqActUnseen') || 0); } catch (e) {}
+  if (!last) { last = new Date().toISOString(); try { localStorage.setItem(K, last); } catch (e) {} }
+  function badgeNav(){
+    var a = document.querySelector('.sidebar-nav a[href="/zq-admin/activity"]');
+    if (!a) return;
+    var b = a.querySelector('.zq-act-n');
+    if (!unseen) { if (b) b.remove(); return; }
+    if (!b) { b = document.createElement('span'); b.className = 'zq-act-n';
+      b.style.cssText = 'background:#dc2626;color:#fff;border-radius:10px;padding:0 7px;font-size:11px;margin-left:6px'; a.appendChild(b); }
+    b.textContent = unseen > 99 ? '99+' : String(unseen);
+  }
+  function toast(it, more){
+    var d = document.createElement('a');
+    d.href = it.link || '/zq-admin/activity';
+    d.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:9999;max-width:340px;background:#0f172a;color:#fff;padding:12px 14px;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.25);font-size:13px;text-decoration:none;line-height:1.4';
+    var t = document.createElement('strong'); t.textContent = it.title + (more ? '  (+' + more + ' more)' : '');
+    var s = document.createElement('div'); s.style.opacity = '.8'; s.textContent = (it.detail ? it.detail + ' - ' : '') + it.disp;
+    d.appendChild(t); d.appendChild(s); document.body.appendChild(d);
+    setTimeout(function(){ d.remove(); }, 9000);
+  }
+  function tick(){
+    fetch('/zq-admin/activity/feed?after=' + encodeURIComponent(last), { credentials: 'same-origin' })
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(d){
+        if (!d || !d.items || !d.items.length) return;
+        last = d.items[0].at; unseen += d.items.length;
+        try { localStorage.setItem(K, last); localStorage.setItem('zqActUnseen', String(unseen)); } catch (e) {}
+        badgeNav(); toast(d.items[0], d.items.length - 1);
+        if ('Notification' in window && Notification.permission === 'granted') {
+          try { var n = new Notification(d.items[0].title, { body: (d.items[0].detail || '') + ' ' + d.items[0].disp, tag: 'zq-activity' });
+            n.onclick = function(){ window.focus(); location.href = d.items[0].link || '/zq-admin/activity'; }; } catch (e) {}
+        }
+      }).catch(function(){});
+  }
+  badgeNav();
+  setTimeout(tick, 2500);
+  setInterval(tick, 20000);
+})();
 </script>
 </body>
 </html>`;
@@ -7249,14 +7293,25 @@ router.post("/expiry/notify-bulk", requireSupplierAdmin, async (req, res) => {
 router.get("/search-logs", requireSupplierAdmin, async (req, res) => {
   try {
     const { q = "", page = 1 } = req.query;
+    const type = String(req.query.type || "");
 
     const limit = 30;
     const skip = (Number(page) - 1) * limit;
 
     const match = {};
+    // Type filter: searches / quote requests / bikers / profile views / all activity
+    const TYPE_MATCH = {
+      search:   { $or: [{ adminTags: "search" }, { flow: { $in: ["supplier_search", "school_search", "tutor_search"] }, resultMode: { $ne: "unknown" } }] },
+      quote:    { $or: [{ adminTags: "quote" }, { flow: "quote_request" }] },
+      biker:    { $or: [{ adminTags: "biker" }, { flow: "biker" }] },
+      view:     { $or: [{ adminTags: "view" }, { flow: "profile_view" }] },
+      activity: { adminTags: "activity" }
+    };
+    if (TYPE_MATCH[type]) Object.assign(match, TYPE_MATCH[type]);
 
     if (q) {
-      match.$or = [
+      if (match.$or) { match.$and = [{ $or: match.$or }]; delete match.$or; }
+      const _qOr = [
         { phone: { $regex: q, $options: "i" } },
         { rawText: { $regex: q, $options: "i" } },
         { normalizedText: { $regex: q, $options: "i" } },
@@ -7265,6 +7320,7 @@ router.get("/search-logs", requireSupplierAdmin, async (req, res) => {
         { "parsed.city": { $regex: q, $options: "i" } },
         { "parsed.area": { $regex: q, $options: "i" } }
       ];
+      if (match.$and) match.$and.push({ $or: _qOr }); else match.$or = _qOr;
     }
 
     const contactsAgg = await SearchCommandLog.aggregate([
@@ -7304,7 +7360,9 @@ router.get("/search-logs", requireSupplierAdmin, async (req, res) => {
     const rows = contactsAgg[0]?.rows || [];
     const total = contactsAgg[0]?.total?.[0]?.count || 0;
     const pages = Math.ceil(total / limit);
-    const qs = p => `?page=${p}&q=${encodeURIComponent(q)}`;
+    const qs = p => `?page=${p}&q=${encodeURIComponent(q)}${type ? `&type=${encodeURIComponent(type)}` : ""}`;
+    const typeChips = [["", "All"], ["search", "🔎 Searches"], ["quote", "📝 Quote requests"], ["biker", "🏍️ Bikers"], ["view", "👁 Profile views"], ["activity", "🔔 All alerts"]]
+      .map(([k, l]) => `<a class="btn btn-sm ${type === k ? "btn-blue" : "btn-gray"}" href="/zq-admin/search-logs?type=${k}&q=${encodeURIComponent(q)}">${l}</a>`).join(" ");
 
     res.send(layout("Search Logs", `
       <div class="panel">
@@ -7312,7 +7370,10 @@ router.get("/search-logs", requireSupplierAdmin, async (req, res) => {
           <h3>👥 Contact Activity <span class="count">${total}</span></h3>
         </div>
 
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${typeChips}
+          <a class="btn btn-sm btn-green" href="/zq-admin/activity">🔔 Live feed</a></div>
         <form method="GET" class="filter-form" style="margin-bottom:16px">
+          <input type="hidden" name="type" value="${esc(type)}" />
           <input name="q" placeholder="Search contact, text, product, city..." value="${esc(q)}" />
           <button type="submit">Search</button>
           <a href="/zq-admin/search-logs" class="btn-reset">Clear</a>
@@ -7453,6 +7514,7 @@ router.get("/search-logs/contact/:phone", requireSupplierAdmin, async (req, res)
             ` : ""}
 
             <div style="margin-top:10px">
+              ${l.meta?.activity?.link ? `<a href="${esc(l.meta.activity.link)}" class="btn btn-sm btn-blue" style="margin-right:8px">Open ${esc(({ quote: "quote request", biker: "biker job", view: "profile", search: "search" })[l.meta.activity.type] || "item")} →</a>` : ""}
               <a href="/zq-admin/search-logs/${l._id}" class="btn-link">
                 Open this search →
               </a>
@@ -17395,5 +17457,6 @@ registerZqShopAdminRoutes(router, { requireSupplierAdmin, layout, esc });
 registerAudienceAdminRoutes(router, { requireSupplierAdmin, layout, esc });
 // ── Quote desk admin (routes/quoteDeskAdmin.js) ──────────────────────────────
 registerQuoteDeskAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
+registerAdminActivityRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 
 export default router;

@@ -3595,6 +3595,13 @@ async function _zqAutoCity(from, biz, product) {
 // the USER did, and a "back" replay never re-sends profile-view alerts.
 export async function handleIncomingMessage(args = {}) {
   if (navStore.getStore()) return _handleIncomingMessageCore({ ...args, __navNested: true });
+  // Admin activity alerts: remember when an admin number last messaged (keeps the
+  // 24h WhatsApp window known) and handle "alerts on/off/2h" from admin numbers.
+  try {
+    const _aa = await import("./adminActivity.js");
+    _aa.noteAdminInbound(args.from);
+    if (await _aa.handleAdminAlertCommand(args.from, args.action)) return;
+  } catch (_) {}
   return navStore.run({ replay: false }, () => _handleIncomingMessageCore({ ...args, __navNested: false }));
 }
 

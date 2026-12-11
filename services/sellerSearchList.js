@@ -309,6 +309,23 @@ export async function sendNumberedSellerResults({
       : _rankSupplierEntries(suppliers, searchTerm);
   }
 
+  // Admin live alert (searches / category browsing)
+  try {
+    const _term = titleLabel || searchTerm || "";
+    import("./adminActivity.js").then(m => m.adminActivity({
+      type: "search", kind: keepOrder ? "category_browse" : "product_search", phone: phone || from,
+      title: entries.length
+        ? `${keepOrder ? "Browsed" : "Searched"} "${_term || "sellers"}"`
+        : `Searched "${_term || "sellers"}" - no sellers found`,
+      detail: [locationLabel ? `📍 ${locationLabel}` : "", `${entries.length} seller${entries.length === 1 ? "" : "s"} shown`].filter(Boolean).join(" · "),
+      subject: String(_term).toLowerCase(),
+      parsed: { product: searchTerm || "", city: locationLabel || "" },
+      resultCount: entries.length,
+      resultMode: entries.length ? (Array.isArray(offers) && offers.length ? "offers" : "suppliers") : "none",
+      link: `/zq-admin/search-logs/contact/${String(phone || from).replace(/\D+/g, "")}`
+    })).catch(() => {});
+  } catch (_) {}
+
   if (!entries.length) {
     return sendButtons(from, {
       text: `😕 No sellers found${searchTerm ? ` for *${searchTerm}*` : ""}${locationLabel ? ` in *${locationLabel}*` : ""}.`,

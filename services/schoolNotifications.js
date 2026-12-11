@@ -375,7 +375,18 @@ This is an automated alert from ZimQuote.`
 //   notifyAllSchoolPlaceEnquiry(school, parentName, grade, source)
 // ─────────────────────────────────────────────────────────────────────────────
 
+function _adminSchoolView(school, parentPhone, branchLabel = "") {
+  if (!school || isNavReplay()) return;
+  import("./adminActivity.js").then(m => m.adminActivity({
+    type: "view", kind: "school_view", phone: parentPhone,
+    title: `School profile viewed: ${branchLabel || school.schoolName}`,
+    detail: [school.suburb, school.city].filter(Boolean).join(", ") + (school.active ? "" : " · ⚠️ not active (unpaid)"),
+    subject: `${school._id}|${branchLabel}`, link: `/zq-admin/schools/${school._id}`
+  })).catch(() => {});
+}
+
 export async function notifyAllSchoolProfileView(school, parentPhone) {
+  _adminSchoolView(school, parentPhone);
   await _notifyAll(school, phone => notifySchoolProfileView(phone, school.schoolName, parentPhone));
 }
 
@@ -438,6 +449,7 @@ export async function notifyBranchProfileView(school, branch, parentPhone) {
   if (_branchViewSeen.size > 5000) {
     for (const [k, t] of _branchViewSeen) if (now - t > 30 * 60 * 1000) _branchViewSeen.delete(k);
   }
+  _adminSchoolView(school, parentPhone, branch ? schoolBranchLabel(school, branch) : "");
   await _notifyBranch(school, branch, (p, label) => notifySchoolProfileView(p, label, parentPhone));
 }
 

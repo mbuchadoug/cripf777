@@ -1113,6 +1113,11 @@ export async function startRiderRequest(ctx, { preferredRider = null, prefill = 
   }
   await clearCompetingFlows(ctx.phone);
   await setState(ctx.phone, "biker_req_what", { req: { preferredRiderId: preferredRider ? String(preferredRider._id) : null, ...(prefill || {}) } });
+  import("./adminActivity.js").then(m => m.adminActivity({
+    type: "biker", kind: "biker_start", phone: ctx.phone,
+    title: preferredRider ? `Started booking rider ${publicName(preferredRider)}` : "Started a biker request",
+    detail: "Typing the delivery details now", subject: "start", link: "/zq-admin/biker-jobs"
+  })).catch(() => {});
 
   const head = preferredRider
     ? `🏍️ *Book ${publicName(preferredRider)}*\n${riderBadgeLine(preferredRider)}\n\n`
@@ -1229,6 +1234,15 @@ async function createAndDispatchJob(ctx, req, { source = "whatsapp", adminName =
 
   const notified = noDispatch ? 0 : await dispatchJob(job);
   const ref = jobRef(job);
+  if (source !== "admin") {
+    import("./adminActivity.js").then(m => m.adminActivity({
+      type: "biker", kind: "biker_request", phone, source: source === "web" ? "web" : "text",
+      title: `Biker request ${ref}: ${job.task}`,
+      detail: `📍 ${job.pickup} → ${job.dropoff} · ${city} · ${notified ? `${notified} rider${notified === 1 ? "" : "s"} alerted` : "⚠️ no riders online"}`,
+      subject: String(job._id), parsed: { service: "biker", city }, resultCount: notified,
+      link: `/zq-admin/biker-jobs/${job._id}`
+    })).catch(() => {});
+  }
   if (silent) return job;
 
   if (!notified) {
@@ -2144,6 +2158,15 @@ async function bikerHub(ctx, rawCity = "") {
     online = await SupplierProfile.countDocuments(q).setOptions({ strictQuery: false });
   } catch (_) {}
   console.log(`[BIKER HUB] ${ctx.phone} opened bikers link${city ? " (" + city + ")" : ""} · rider=${!!rider}`);
+  if (!rider) {
+    import("./adminActivity.js").then(m => m.adminActivity({
+      type: "biker", kind: "biker_search", phone: ctx.phone,
+      title: `Looking for bikers${city ? ` in ${city}` : ""}`,
+      detail: `${online} rider${online === 1 ? "" : "s"} online`, subject: city || "any",
+      parsed: { service: "biker", city }, resultMode: "riders", resultCount: online,
+      link: "/zq-admin/biker-jobs"
+    })).catch(() => {});
+  }
 
   if (rider) {
     await ask(ctx.from,
@@ -2293,6 +2316,11 @@ export async function notifyRiderProfileView(rider, visitorPhone, via = "rider l
   if (Date.now() - last < BIKER_CONFIG.VIEW_ALERT_HOURS * 3600000) return { ok: false, skipped: true };
   _viewSeen.set(key, Date.now());
   if (_viewSeen.size > 20000) _viewSeen.clear();
+  import("./adminActivity.js").then(m => m.adminActivity({
+    type: "view", kind: "biker_view", phone: visitorPhone,
+    title: `Biker profile viewed: ${publicName(rider)}`, detail: `via ${via}${rider.location?.city ? ` · ${rider.location.city}` : ""}`,
+    subject: String(rider._id), link: `/zq-admin/bikers/${rider._id}`
+  })).catch(() => {});
   await updateRider({ _id: rider._id }, { $inc: { viewCount: 1, monthlyViews: 1, zqLinkViews: 1 } });
   return sendRiderActivityAlert({ rider, kind: "view", via, visitorPhone, contactMode: "auto", source: via });
 }

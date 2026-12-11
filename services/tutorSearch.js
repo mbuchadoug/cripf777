@@ -281,6 +281,16 @@ async function _renderResults(from, biz, saveBiz, search) {
     if (tutors.length) note = "No exact match - here are tutors on ZimQuote:";
   }
 
+  const _tq = [search.subject, search.level, search.city].filter(Boolean).join(" · ") || "any tutor";
+  import("./adminActivity.js").then(m => m.adminActivity({
+    type: "search", kind: "tutor_search", phone: from, flow: "tutor_search",
+    title: tutors.length ? `Tutor search: ${_tq}` : `Tutor search: ${_tq} - no tutors found`,
+    detail: `${tutors.length} tutor${tutors.length === 1 ? "" : "s"} shown${note ? " (wider match)" : ""}`,
+    subject: _tq, resultMode: tutors.length ? "tutors" : "none", resultCount: tutors.length,
+    parsed: { service: search.subject || "", city: search.city || "" },
+    link: `/zq-admin/search-logs/contact/${from.replace(/\D+/g, "")}`
+  })).catch(() => {});
+
   if (!tutors.length) {
     await sendText(from,
 `🧑‍🏫 *No tutors yet*

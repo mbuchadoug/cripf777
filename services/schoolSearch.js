@@ -1572,6 +1572,11 @@ if (typeof search.admissionsOpen === "boolean") {
     // Step 5: the platform truly has zero active schools listed.
     if (!schools.length) {
       const filterSummary = _buildFilterSummary(search);
+      import("./adminActivity.js").then(m => m.adminActivity({
+        type: "search", kind: "school_search", phone: from, flow: "school_search",
+        title: `School search - no schools found`, detail: filterSummary, subject: filterSummary,
+        resultMode: "none", link: `/zq-admin/search-logs/contact/${from.replace(/\D+/g, "")}`
+      })).catch(() => {});
       await sendText(from,
 `🏫 *No schools listed yet*
 
@@ -1617,6 +1622,15 @@ _Filters tried: ${filterSummary}_
   } catch (_) {}
 
   const filterSummary = _buildFilterSummary(search);
+  if (!page) {
+    import("./adminActivity.js").then(m => m.adminActivity({
+      type: "search", kind: "school_search", phone: from, flow: "school_search",
+      title: `School search: ${filterSummary}`, detail: `${total} school${total === 1 ? "" : "s"} found`,
+      subject: filterSummary, resultMode: "schools", resultCount: total,
+      parsed: { city: search.city || "", area: search.suburb || "" },
+      link: `/zq-admin/search-logs/contact/${from.replace(/\D+/g, "")}`
+    })).catch(() => {});
+  }
   const header = fallbackLabel
     ? `⚠️ ${fallbackLabel}`
     : `🏫 *Schools found: ${total}*\n📍 ${filterSummary}`;

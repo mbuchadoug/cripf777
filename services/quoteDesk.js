@@ -38,6 +38,7 @@ import SupplierProfile from "../models/supplierProfile.js";
 import UserSession from "../models/userSession.js";
 import { getHouseBiz, bookQuote, convertQuoteToInvoice, recordInvoicePayment, recordCostOfSale, normMethod } from "./zqBooks.js";
 import { nextDocNumber } from "./docNumbers.js";
+import { adminAlertPhones, adminActivity } from "./adminActivity.js";
 
 // ── Config ────────────────────────────────────────────────────────────────────
 const GRAPH = "v24.0";
@@ -47,9 +48,12 @@ const SITE  = () => String(process.env.SITE_URL || "").replace(/\/$/, "");
 const BOT   = () => String(process.env.ZQ_BOT_NUMBER || process.env.WHATSAPP_BOT_NUMBER || "263771143904").replace(/\D+/g, "");
 
 // One or more admin phones (comma-separated). ZQ_QUOTE_ADMINS wins, else ZQ_ADMIN_PHONE.
+// Also includes the admin activity-alert numbers (ZQ_ADMIN_ALERT_PHONES, default
+// 263771446827 + 263789901058) so every admin number gets new quote requests.
 export function adminPhones() {
-  return String(process.env.ZQ_QUOTE_ADMINS || process.env.ZQ_ADMIN_PHONE || process.env.ADMIN_WHATSAPP_PHONE || "")
+  const own = String(process.env.ZQ_QUOTE_ADMINS || process.env.ZQ_ADMIN_PHONE || process.env.ADMIN_WHATSAPP_PHONE || "")
     .split(/[,\s]+/).map(normPhone).filter(p => p.length >= 11);
+  return [...new Set([...own, ...adminAlertPhones().map(normPhone)])].filter(p => p.length >= 11);
 }
 export function isQuoteAdmin(phone) { return adminPhones().includes(normPhone(phone)); }
 
@@ -470,6 +474,14 @@ export async function createRequest(ctx, draft, { source = "whatsapp", customerN
   });
   req.ref = qRef(req);
   await req.save();
+  // Show it in Search Logs + the live activity feed (Quote Desk WhatsApps the admins itself)
+  adminActivity({
+    type: "quote", kind: "quote_request", phone: ctx.phone, source: source === "web" ? "web" : "text",
+    title: `Quote request ${req.ref}${source === "admin" ? " (logged by admin)" : ""}`,
+    detail: `${cut(draft.text, 220)}${draft.city || draft.area ? ` · 📍 ${[draft.area, draft.city].filter(Boolean).join(", ")}` : ""}`,
+    subject: String(req._id), parsed: { product: cut(draft.text, 80), city: draft.city || "", area: draft.area || "" },
+    link: `/zq-admin/quote-desk/${req._id}`, skipWhatsApp: true
+  }).catch(() => {});
   await clearState(ctx.phone);
   if (draft.city) await UserSession.findOneAndUpdate({ phone: ctx.phone }, { $set: { "tempData.qdLastCity": draft.city } }, { upsert: true }).catch(() => {});
   await markOpen(ctx.phone, true);

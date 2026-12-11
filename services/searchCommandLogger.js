@@ -39,7 +39,7 @@ export async function logSearchCommand({
   meta = {}
 }) {
   try {
-    return await SearchCommandLog.create({
+    const doc = await SearchCommandLog.create({
       phone: normPhone(phone),
       rawText: String(rawText || "").slice(0, 1000),
       normalizedText: normalizeText(rawText),
@@ -61,6 +61,20 @@ export async function logSearchCommand({
       botReplySummary: String(botReplySummary || "").slice(0, 500),
       meta
     });
+    // Admin live alert: a real search that found nothing (someone to help quickly)
+    if (resultMode === "none" && ["supplier_search", "school_search"].includes(flow)) {
+      const what = parsed.product || parsed.service || String(rawText || "").slice(0, 80);
+      const where = [parsed.area, parsed.city].filter(Boolean).join(", ");
+      import("./adminActivity.js").then(m => m.adminActivity({
+        type: "search", kind: "search_no_results", phone,
+        title: `Searched "${what}" - no results`,
+        detail: where ? `📍 ${where}` : "",
+        subject: normalizeText(what),
+        link: `/zq-admin/search-logs/contact/${normPhone(phone)}`,
+        logDoc: doc
+      })).catch(() => {});
+    }
+    return doc;
   } catch (err) {
     console.warn("[SEARCH LOG FAILED]", err.message);
     return null;

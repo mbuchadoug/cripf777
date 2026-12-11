@@ -543,7 +543,19 @@ export async function runSupplierExpiryChecks() {
 //   → supplier_link_opened_with_phone  (4 variables, visitor phone as {{4}})
 //     This template was submitted as UTILITY and approved by Meta.
 // ─────────────────────────────────────────────────────────────────────────────
+function _adminSupplierView(supplier, visitorPhone, source, kind) {
+  if (!supplier || !visitorPhone || isNavReplay()) return;
+  import("./adminActivity.js").then(m => m.adminActivity({
+    type: "view", kind, phone: visitorPhone,
+    title: `${kind === "tutor_view" ? "Tutor" : "Seller"} profile viewed: ${supplier.businessName || "-"}`,
+    detail: [[supplier.location?.area, supplier.location?.city].filter(Boolean).join(", "), source ? `via ${source}` : "",
+             supplier.active ? "" : "⚠️ not active (unpaid)"].filter(Boolean).join(" · "),
+    subject: String(supplier._id), link: `/zq-admin/suppliers/${supplier._id}`
+  })).catch(() => {});
+}
+
 export async function notifyAllSupplierLinkOpened(supplier, source, visitorPhone = null) {
+  _adminSupplierView(supplier, visitorPhone, source, supplier?.profileType === "tutor" ? "tutor_view" : "supplier_view");
   const _isVip = supplier?.revealVisitorPhone === true && !!visitorPhone;
   await _notifyAllSupplier(supplier, phone =>
     notifySupplierLinkOpened(phone, supplier.businessName, source, _isVip ? visitorPhone : null)
@@ -574,6 +586,7 @@ export async function notifyAllSupplierLinkOpened(supplier, source, visitorPhone
 // ─────────────────────────────────────────────────────────────────────────────
 export async function notifyAllTutorProfileView(tutor, source, visitorPhone = null) {
   if (!tutor) return;
+  _adminSupplierView(tutor, visitorPhone, source, "tutor_view");
   await _notifyAllSupplier(tutor, phone =>
     notifySupplierLinkOpened(phone, tutor.businessName, source, visitorPhone)
   );

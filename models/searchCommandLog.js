@@ -9,14 +9,15 @@ const SearchCommandLogSchema = new mongoose.Schema(
 
     source: {
       type: String,
-      enum: ["text", "button", "list", "smart_link", "unknown"],
+      enum: ["text", "button", "list", "smart_link", "web", "system", "unknown"],
       default: "text",
       index: true
     },
 
     flow: {
       type: String,
-      enum: ["supplier_search", "school_search", "seller_chat", "main", "unknown"],
+      enum: ["supplier_search", "school_search", "tutor_search", "seller_chat", "main",
+             "quote_request", "biker", "profile_view", "activity", "unknown"],
       default: "unknown",
       index: true
     },
@@ -34,7 +35,7 @@ const SearchCommandLogSchema = new mongoose.Schema(
 
     resultMode: {
       type: String,
-      enum: ["offers", "suppliers", "schools", "none", "error", "unknown"],
+      enum: ["offers", "suppliers", "schools", "tutors", "riders", "request", "view", "none", "error", "unknown"],
       default: "unknown",
       index: true
     },
@@ -67,5 +68,7 @@ const SearchCommandLogSchema = new mongoose.Schema(
 
 SearchCommandLogSchema.index({ phone: 1, createdAt: -1 });
 SearchCommandLogSchema.index({ flow: 1, resultMode: 1, createdAt: -1 });
+// Live Activity feed (/zq-admin/activity) reads entries tagged "activity"
+SearchCommandLogSchema.index({ adminTags: 1, createdAt: -1 });
 
 export default mongoose.model("SearchCommandLog", SearchCommandLogSchema);
