@@ -100,6 +100,10 @@ import scoiCheckoutRoutes from "./routes/scoi_checkout.js";
 // ── FOUNDERS 100 - institutional research access membership (additive) ──
 import foundersRoutes from "./routes/founders.js";
 
+// ── PUBLICATIONS / RESEARCH (additive — separate from SCOI) ──
+import publicationsRoutes from "./routes/publications.js";
+import adminPublicationsRoutes from "./routes/admin_publications.js";
+
 import paymentsRouter from "./routes/payments.js";
 import arenaRoutes from "./routes/arena.js";
 
@@ -680,6 +684,10 @@ app.use(scoiCheckoutRoutes);
 
 // ── FOUNDERS 100 membership (public sales page, checkout, portal, selection) ──
 app.use(foundersRoutes);
+
+// ── PUBLICATIONS / RESEARCH (public /research + admin /admin/publications) ──
+app.use(publicationsRoutes);
+app.use(adminPublicationsRoutes);
 
 app.use(adminPlacementImport);
 
