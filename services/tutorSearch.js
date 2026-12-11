@@ -418,8 +418,7 @@ ${area ? "📍 " + area : ""}
 🖥 *Lessons:* ${modeLabel}
 ${rateLine}${groupLine}${examLine}${qualLine}${expLine}${availLine}
 
-${rating}
-👀 ${t.monthlyViews || 0} views this month`;
+${rating}`;
 
   await sendButtons(from, {
     text: card,

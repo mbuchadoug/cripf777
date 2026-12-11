@@ -3849,6 +3849,12 @@ async function _scProcessEnquiry(from, supplierId, raw, biz, saveBiz) {
 async function _scSmartLinkMenu(from, supplierId, biz, saveBiz) {
   const seller = await SupplierProfile.findById(supplierId).lean();
   if (!seller) return false;
+  // View counts are private: only the seller (or their notification numbers) see them.
+  {
+    const _me = _normPhone(from);
+    const _owners = [seller.phone, ...(seller.notificationContacts || [])].map(p => _normPhone(p)).filter(Boolean);
+    if (!_owners.includes(_me)) return showSellerMenu(from, supplierId, biz, saveBiz, { skipIntro: true });
+  }
 
   const { buildSmartLinkBenefitsCard, buildDeepLink } = await import("./supplierSmartLink.js");
   const card       = buildSmartLinkBenefitsCard(seller);

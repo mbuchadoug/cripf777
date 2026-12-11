@@ -730,6 +730,12 @@ export async function handleStaffCardAction({ from, action }) {
     if (!card) return false;
 
     const supplier = await SupplierProfile.findById(card.supplierId).lean();
+    // Card stats (views) are private: only the staff member or the business's own numbers.
+    if (statsMatch) {
+      const _me = _normPhone(from);
+      const _owners = [card.phone, supplier?.phone, ...(supplier?.notificationContacts || [])].map(p => _normPhone(p)).filter(Boolean);
+      if (!_owners.includes(_me)) return false;
+    }
     const { sendText, sendButtons } = await import("./metaSender.js");
 
     if (statsMatch) {

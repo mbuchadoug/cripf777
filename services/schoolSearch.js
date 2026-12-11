@@ -1744,8 +1744,7 @@ ${admissions}${sourceNote}
 🏃 *Extramural:* ${extraList}
 
 ${school.principalName ? `👤 *Principal:* ${school.principalName}\n` : ""}${school.contactPhone ? `📞 *Contact:* ${school.contactPhone}\n` : ""}${school.email ? `📧 ${school.email}\n` : ""}
-${rating}
-👀 ${school.monthlyViews || 0} views this month${zqLinkLine}`;
+${rating}${zqLinkLine}`;
 
  // Show download button only if school has documents
   const hasDocuments = (school.brochures || []).length > 0 || !!school.profilePdfUrl;
