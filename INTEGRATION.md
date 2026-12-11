@@ -1,0 +1,128 @@
+# Publications / Research subsystem — integration (cripfcnt.com)
+
+Everything here is **additive**. It adds new files, two router mounts, and one
+`if` branch in the Stripe webhook. It does **not** touch SCOI, subscriptions,
+grocery, founders, 8QT, or any payment flow that already works.
+
+New Stripe metadata type: **`publication_purchase`** (nothing else uses it).
+New collections: **`publications`**, **`publication_purchases`** (brand new).
+
+---
+
+## 1. Copy these files into your project (same folders as SCOI)
+
+```
+models/publication.js
+models/publicationPurchase.js
+utils/publicationCompleteHtml.js
+utils/publicationImportNormalizer.js
+utils/generatePublicationPdf.js
+routes/publications.js
+routes/admin_publications.js
+```
+
+They reuse your existing deps only: `express`, `mongoose`, `stripe`, `multer`,
+`puppeteer`, and your `middleware/authGuard.js` (`ensureAuth`). No new npm
+installs.
+
+---
+
+## 2. server.js — add 2 imports (near your other route imports, ~line 101)
+
+```js
+import publicationsRoutes from "./routes/publications.js";
+import adminPublicationsRoutes from "./routes/admin_publications.js";
+```
+
+## 3. server.js — add 2 mounts (AFTER passport/session + body parsers; put them
+right next to `app.use(foundersRoutes)`)
+
+```js
+app.use(publicationsRoutes);       // /research, /research/:slug, checkout, read, download, /api/research/featured
+app.use(adminPublicationsRoutes);  // /admin/publications ...
+```
+
+> Order note: these must come **after** `app.use(passport.session())` (so
+> `req.user` exists) and after the JSON/urlencoded body parsers (so the price
+> form posts). Mounting beside `foundersRoutes` satisfies both. They define
+> their own full paths, so a root mount (no prefix) is correct — the same
+> pattern as `app.use(foundersRoutes)`.
+
+---
+
+## 4. routes/stripe_webhook.js — add ONE branch
+
+At the top, add the import:
+
+```js
+import { recordPublicationPurchase } from "./publications.js";
+```
+
+Inside `if (event.type === "checkout.session.completed") { ... }`, next to your
+other `meta.type` branches, add:
+
+```js
+    // 9️⃣ PUBLICATION / RESEARCH PURCHASE ($9.99 default)
+    if (meta.type === "publication_purchase") {
+      try {
+        await recordPublicationPurchase(session);   // idempotent; also auto-generates the PDF
+      } catch (err) {
+        console.error("[publication webhook]", err.message);
+      }
+    }
+```
+
+That's the whole webhook change. (Even without it, purchases still complete:
+the `/research/:slug/read` page verifies the Stripe session server-side as a
+fallback — exactly like your SCOI success page. The webhook just makes it
+instant and generates the PDF ahead of time.)
+
+---
+
+## 5. Make sure the PDF output folder is served
+
+Your app already serves `public/` statically and `/docs`. The generator writes
+to `public/docs/publications/…` and links as `/docs/publications/…`, which your
+existing static mounts already cover. Nothing to add. (The folder is created
+automatically on first PDF.)
+
+---
+
+## 6. Admin access
+
+Admin pages are gated by `ensureAdmin`: a signed-in user whose email is in
+`ADMIN_EMAILS` (comma-separated, same env you already use), or whose user has
+`isAdmin === true` / `role === "admin"`. No new env needed if `ADMIN_EMAILS` is
+already set.
+
+---
+
+## 7. (Optional) feature the latest research on your homepage
+
+A JSON feed is ready at **`GET /api/research/featured?limit=6`**. Drop this into
+your homepage template to show preview cards that link to the paywall:
+
+```html
+<section id="latest-research" style="max-width:1040px;margin:40px auto;padding:0 20px">
+  <h2 style="font-family:Georgia,serif;color:#0F1C2E">Latest Research</h2>
+  <div id="research-cards" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px"></div>
+</section>
+<script>
+fetch('/api/research/featured?limit=6').then(r=>r.json()).then(items=>{
+  document.getElementById('research-cards').innerHTML = items.map(p=>`
+    <a href="${p.url}" style="text-decoration:none;color:inherit;border:1px solid #E8E6E0;border-radius:14px;overflow:hidden;display:block;background:#fff">
+      <div style="background:linear-gradient(140deg,#0F1C2E,#1E3A5F);color:#fff;padding:18px">
+        <div style="font-size:.62rem;letter-spacing:.12em;text-transform:uppercase;color:#C9A961">${p.series||'CRIPFCnt Research'}</div>
+        <div style="font-family:Georgia,serif;font-size:1.15rem;margin-top:6px">${p.title}</div>
+      </div>
+      <div style="padding:14px 16px">
+        <div style="font-size:.85rem;color:#374151;line-height:1.5;max-height:5.4em;overflow:hidden">${p.abstract||''}</div>
+        <div style="margin-top:12px;font-weight:700;color:#0F1C2E">${p.priceDisplay} · Read preview →</div>
+      </div>
+    </a>`).join('');
+});
+</script>
+```
+
+(If `#latest-research` shows nothing, you simply have no **published**
+publications yet — drafts don't appear publicly.)
