@@ -92,7 +92,7 @@ router.get("/admin/publications", ensureAdmin, async (req, res) => {
         <td><strong>${esc(p.title)}</strong><br><span class="muted">/research/${esc(p.slug)}</span></td>
         <td>${esc(money(p.priceCents))}</td>
         <td><span class="pill ${p.status === "published" ? "pill-pub" : "pill-draft"}">${esc(p.status)}</span></td>
-        <td>${p.pdfUrl ? "✅" : "—"}</td>
+        <td>${p.pdfUrl ? "✅" : "-"}</td>
         <td>${sales[String(p._id)] || 0}</td>
         <td><div class="actions">
           <a class="btn btn-sm btn-nav" href="/admin/publications/${p._id}">View</a>
@@ -144,7 +144,7 @@ router.get("/admin/publications/new", ensureAdmin, (req, res) => {
           <textarea name="fullJson" placeholder='{ "metadata": { "title": "…", "price": 9.99 }, "sections": [ … ] }'></textarea>
         </div>
       </div>
-      <label>Price (USD) <span class="muted">— leave blank to use the JSON price or the ${esc(money(999))} default</span></label>
+      <label>Price (USD) <span class="muted">- leave blank to use the JSON price or the ${esc(money(999))} default</span></label>
       <input type="number" name="price" step="0.01" min="0" placeholder="9.99" style="max-width:160px">
       <label style="display:flex;align-items:center;gap:8px;margin-top:16px;font-weight:500">
         <input type="checkbox" name="publish" value="1" style="width:auto"> Publish immediately (otherwise saved as draft)</label>

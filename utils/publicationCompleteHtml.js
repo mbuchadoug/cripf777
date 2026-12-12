@@ -48,7 +48,7 @@ function fmtNum(key, v) {
 }
 
 function fmtScalar(key, v) {
-  if (v === null || v === undefined || v === "") return `<span class="pub-empty">—</span>`;
+  if (v === null || v === undefined || v === "") return `<span class="pub-empty">-</span>`;
   if (typeof v === "number")  return `<span class="pub-val">${esc(fmtNum(key, v))}</span>`;
   if (typeof v === "boolean") return `<span class="pub-val">${v ? "Yes" : "No"}</span>`;
   const s = String(v);
@@ -87,7 +87,7 @@ function renderObjTable(arr) {
   arr.forEach((o) => Object.keys(o).forEach((k) => { if (!cols.includes(k)) cols.push(k); }));
   const head = `<tr>${cols.map((c) => `<th>${esc(humanize(c))}</th>`).join("")}</tr>`;
   const body = arr.map((o) =>
-    `<tr>${cols.map((c) => `<td>${c in o ? fmtScalar(c, o[c]) : `<span class="pub-empty">—</span>`}</td>`).join("")}</tr>`
+    `<tr>${cols.map((c) => `<td>${c in o ? fmtScalar(c, o[c]) : `<span class="pub-empty">-</span>`}</td>`).join("")}</tr>`
   ).join("");
   return `<div class="pub-table-wrap"><table class="pub-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
 }
@@ -99,10 +99,10 @@ function renderCards(arr, depth) {
 }
 
 function renderValue(key, val, depth = 0) {
-  if (val === null || val === undefined || val === "") return `<span class="pub-empty">—</span>`;
+  if (val === null || val === undefined || val === "") return `<span class="pub-empty">-</span>`;
 
   if (Array.isArray(val)) {
-    if (val.length === 0)   return `<span class="pub-empty">—</span>`;
+    if (val.length === 0)   return `<span class="pub-empty">-</span>`;
     if (allPairs(val))      return renderPairsTable(val);
     if (allLinks(val))      return renderLinkList(val);
     if (allFlatObj(val) && val.length > 1) return renderObjTable(val);
