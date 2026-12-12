@@ -194,8 +194,8 @@ router.get("/admin/publications/:id", ensureAdmin, async (req, res) => {
   try {
     const pub = await Publication.findById(req.params.id).lean();
     if (!pub) return res.status(404).send("Not found");
-    const previewHtml = publicationCompleteHtml(pub.previewRaw || pub.raw || {}, { mode: "preview" });
-    const fullHtml = publicationCompleteHtml(pub.raw || {}, { mode: "full" });
+    const previewHtml = publicationCompleteHtml(pub.previewRaw || pub.raw || {}, { mode: "preview", sourceChannel: pub.sourceChannel });
+    const fullHtml = publicationCompleteHtml(pub.raw || {}, { mode: "full", sourceChannel: pub.sourceChannel });
 
     const body = `
       <p><a class="muted" href="/admin/publications">← Back to list</a></p>

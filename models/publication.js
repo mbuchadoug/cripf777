@@ -28,6 +28,12 @@ const PublicationSchema = new mongoose.Schema({
   accessNotice:   String,        // e.g. "Full research requires paid access."
   coverImage:     String,        // optional cover image URL
 
+  // Which AI produced / channelled the assessment- highlighted on the cards,
+  // preview, cover and PDF (e.g. "Google AI", "ChatGPT", "Google AI & ChatGPT").
+  sourceChannel:  String,
+  headline:       String,        // optional one-line headline result
+  priceTiers:     mongoose.Schema.Types.Mixed,  // optional tier table (launch/individual/institution…)
+
   // ── Commercials ─────────────────────────────────────────────────────────────
   priceCents: { type: Number, default: 999 },   // $9.99
   currency:   { type: String, default: "usd" },

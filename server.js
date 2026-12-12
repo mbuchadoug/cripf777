@@ -889,6 +889,7 @@ app.get("/", async (req, res) => {
           title:           p.title,
           subtitle:        p.subtitle || "",
           series:          p.series || "Research",
+          sourceChannel:   p.sourceChannel || "",
           abstractSnippet: a.length > 170 ? a.slice(0, 170).trim() + "…" : a,
           displayPrice:    ((p.priceCents || 999) / 100).toFixed(2),
         };

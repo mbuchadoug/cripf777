@@ -674,6 +674,7 @@
           <div class="audit-kind-badge special">Research</div>
           <h3 class="audit-card-title">{{this.title}}</h3>
           {{#if this.subtitle}}<div class="audit-card-window">{{this.subtitle}}</div>{{/if}}
+          {{#if this.sourceChannel}}<div class="audit-card-window" style="margin-top:0.6rem;"><span style="display:inline-block;background:var(--gold);color:var(--navy-dark);font-size:0.64rem;font-weight:700;letter-spacing:0.04em;padding:3px 9px;border-radius:20px;">Assessed by {{this.sourceChannel}}</span></div>{{/if}}
         </a>
         <div class="audit-card-body">
           <p style="font-size:0.9rem; color:var(--dark-gray); line-height:1.6;">{{this.abstractSnippet}}</p>

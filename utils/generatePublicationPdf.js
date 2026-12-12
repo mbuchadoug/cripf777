@@ -16,7 +16,7 @@ import { publicationCompleteHtml } from "./publicationCompleteHtml.js";
 
 function buildHtmlDocument(pub, mode) {
   const source = mode === "preview" ? (pub.previewRaw || pub.raw) : (pub.raw || pub.previewRaw);
-  const inner  = publicationCompleteHtml(source || {}, { mode });
+  const inner  = publicationCompleteHtml(source || {}, { mode, sourceChannel: pub.sourceChannel });
   const title  = pub.title || "Research Publication";
   return `<!doctype html><html lang="en"><head>
     <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

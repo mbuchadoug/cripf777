@@ -36,50 +36,93 @@ function shell(title, body, opts = {}) {
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
+<meta name="description" content="Comparative intellectual research and structured reports by Donald Mataranyika- CRIPFCnt.">
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,600;0,700;1,400&family=Inter:wght@400;500;600;700;800&display=swap');
-:root{--navy:#0F1C2E;--navy2:#1E3A5F;--gold:#B8943F;--gold2:#C9A961;--cream:#FBFAF7;--ln:#E8E6E0;--g500:#6B7280;--g700:#374151;}
-*{box-sizing:border-box;}body{margin:0;background:var(--cream);color:#14202E;font-family:'Inter',system-ui,sans-serif;}
-.wrap{max-width:960px;margin:0 auto;padding:0 20px;}
-.topbar{background:var(--navy);color:#fff;padding:14px 0;}
-.topbar .wrap{display:flex;align-items:center;justify-content:space-between;gap:12px;}
-.brand{font-weight:800;letter-spacing:.02em;color:#fff;text-decoration:none;font-size:1.02rem;}
-.brand b{color:var(--gold2);}
-.navlinks a{color:#DCE3EC;text-decoration:none;font-size:.86rem;margin-left:18px;}
-.navlinks a:hover{color:#fff;}
-.btn{display:inline-block;background:var(--gold);color:var(--navy);font-weight:700;border:none;border-radius:10px;padding:12px 22px;font-size:.95rem;text-decoration:none;cursor:pointer;font-family:inherit;}
-.btn:hover{background:var(--gold2);}
-.btn-ghost{background:transparent;border:1px solid var(--ln);color:var(--g700);}
-.btn-nav{background:var(--navy2);color:#fff;}
-.cta{display:flex;flex-direction:column;align-items:center;gap:10px;background:#fff;border:1px solid #EADFC2;border-radius:16px;padding:26px;margin:22px 0;text-align:center;}
-.cta .price{font-family:'Crimson Pro',serif;font-size:2rem;font-weight:700;color:var(--navy);}
-.cta .sub{color:var(--g500);font-size:.9rem;}
-.foot{color:var(--g500);font-size:.78rem;text-align:center;padding:30px 0;}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:18px;margin:26px 0;}
-.card{background:#fff;border:1px solid var(--ln);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 1px 2px rgba(15,28,46,.04);}
-.card-top{background:linear-gradient(140deg,var(--navy),var(--navy2));color:#fff;padding:20px;}
-.card-eyebrow{font-size:.64rem;letter-spacing:.14em;text-transform:uppercase;color:var(--gold2);font-weight:700;margin-bottom:8px;}
-.card-title{font-family:'Crimson Pro',serif;font-size:1.3rem;font-weight:700;line-height:1.15;margin:0;}
-.card-sub{font-size:.82rem;opacity:.85;margin-top:6px;font-style:italic;}
-.card-body{padding:18px 20px;flex:1;display:flex;flex-direction:column;}
-.card-abstract{font-size:.9rem;color:var(--g700);line-height:1.55;margin:0 0 16px;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;}
-.card-foot{display:flex;align-items:center;justify-content:space-between;margin-top:auto;}
-.card-price{font-weight:800;color:var(--navy);}
-.pagehead{margin:34px 0 6px;font-family:'Crimson Pro',serif;font-size:2.1rem;font-weight:700;color:var(--navy);}
-.pagelede{color:var(--g500);font-size:1rem;margin:0 0 6px;max-width:620px;}
-.empty{background:#fff;border:1px dashed var(--ln);border-radius:16px;padding:40px;text-align:center;color:var(--g500);margin:26px 0;}
-.flash{background:#FBF6EA;border:1px solid #EADFC2;color:#8A6D23;border-radius:10px;padding:10px 14px;font-size:.88rem;margin:16px 0;}
+@import url('https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Inter:wght@400;500;600;700;800&display=swap');
+:root{
+  --navy:#1E3A5F;--navy-dark:#0F1C2E;--gold:#C9A961;--gold-deep:#B8943F;--gold-light:#E5D4A6;
+  --paper:#F8F9FA;--white:#fff;--ink:#212529;--line:#E9ECEF;--muted:#495057;--soft:#6B7280;
+  --serif:'Crimson Pro',Georgia,serif;--sans:'Inter',system-ui,sans-serif;
+  --shadow-sm:0 2px 8px rgba(30,58,95,.08);--shadow-md:0 10px 30px rgba(30,58,95,.13);
+}
+*{box-sizing:border-box;}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased;line-height:1.6;}
+a{color:inherit;}
+.wrap{max-width:1040px;margin:0 auto;padding:0 clamp(18px,4vw,32px);}
+/* Sticky header */
+.topbar{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.92);backdrop-filter:saturate(180%) blur(10px);border-bottom:1px solid var(--line);}
+.topbar-in{max-width:1040px;margin:0 auto;padding:16px clamp(18px,4vw,32px);display:flex;align-items:center;justify-content:space-between;gap:16px;}
+.brand{font-family:var(--serif);font-weight:700;font-size:1.3rem;letter-spacing:-.01em;color:var(--navy-dark);text-decoration:none;}
+.brand em{color:var(--gold-deep);font-style:normal;}
+.brand span{font-family:var(--sans);font-size:.62rem;letter-spacing:.22em;text-transform:uppercase;color:var(--gold-deep);font-weight:700;display:block;margin-top:2px;}
+.navlinks{display:flex;align-items:center;gap:22px;}
+.navlinks a{color:var(--muted);text-decoration:none;font-size:.85rem;font-weight:500;}
+.navlinks a:hover{color:var(--navy);}
+@media(max-width:560px){.navlinks a.hide-sm{display:none;}}
+/* Hero */
+.hero{background:linear-gradient(140deg,var(--navy-dark),var(--navy));color:#fff;}
+.hero-in{max-width:1040px;margin:0 auto;padding:clamp(48px,8vw,84px) clamp(18px,4vw,32px);}
+.hero .label{font-size:.75rem;font-weight:700;letter-spacing:.2em;text-transform:uppercase;color:var(--gold-light);margin-bottom:18px;}
+.hero h1{font-family:var(--serif);font-weight:700;font-size:clamp(2.1rem,5vw,3.2rem);line-height:1.12;margin:0 0 16px;letter-spacing:-.01em;}
+.hero p{color:rgba(255,255,255,.72);font-size:1.05rem;line-height:1.7;max-width:620px;margin:0;}
+.hero .rule{width:64px;height:3px;background:var(--gold);margin:26px 0 0;border-radius:2px;}
+/* Buttons */
+.btn{display:inline-block;background:var(--navy);color:#fff;font-weight:700;border:none;border-radius:4px;padding:12px 24px;font-size:.9rem;text-decoration:none;cursor:pointer;font-family:inherit;transition:background .2s,transform .2s;}
+.btn:hover{background:var(--navy-dark);transform:translateY(-1px);}
+.btn-gold{background:var(--gold);color:var(--navy-dark);}
+.btn-gold:hover{background:var(--gold-deep);color:#fff;}
+.btn-ghost{background:transparent;border:1px solid var(--line);color:var(--muted);}
+.btn-ghost:hover{background:#fff;border-color:var(--navy);color:var(--navy);transform:none;}
+.btn-nav{background:var(--navy);color:#fff;}
+/* Section heads */
+.section-label{font-size:.78rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--gold-deep);margin:0 0 10px;}
+.pagehead{margin:0 0 10px;font-family:var(--serif);font-size:clamp(1.9rem,4vw,2.6rem);font-weight:700;color:var(--navy-dark);line-height:1.15;}
+.pagelede{color:var(--muted);font-size:1.02rem;margin:0;max-width:640px;line-height:1.7;}
+/* Cards */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:24px;margin:40px 0 10px;}
+.card{background:var(--white);border:1px solid var(--line);border-radius:2px;overflow:hidden;display:flex;flex-direction:column;transition:box-shadow .3s,transform .3s;}
+.card:hover{box-shadow:var(--shadow-md);transform:translateY(-4px);}
+.card-top{display:block;background:linear-gradient(135deg,var(--navy-dark),var(--navy));color:#fff;padding:24px 22px;text-decoration:none;}
+.card-eyebrow{font-size:.62rem;letter-spacing:.16em;text-transform:uppercase;color:var(--gold-light);font-weight:700;margin-bottom:12px;}
+.card-title{font-family:var(--serif);font-size:1.32rem;font-weight:700;line-height:1.22;margin:0;}
+.card-sub{font-size:.82rem;color:rgba(255,255,255,.62);margin-top:8px;line-height:1.4;}
+.card-chan{display:inline-block;margin-top:12px;font-size:.66rem;font-weight:700;letter-spacing:.04em;color:var(--navy-dark);background:var(--gold);padding:3px 10px;border-radius:20px;}
+.card-body{padding:20px 22px;flex:1;display:flex;flex-direction:column;}
+.card-abstract{font-size:.92rem;color:var(--muted);line-height:1.65;margin:0 0 18px;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;}
+.card-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:auto;padding-top:16px;border-top:1px solid var(--line);}
+.card-price{font-family:var(--serif);font-weight:700;font-size:1.5rem;color:var(--navy);}
+.card-price small{display:block;font-family:var(--sans);font-size:.68rem;color:var(--soft);font-weight:500;letter-spacing:.02em;}
+/* Unlock CTA */
+.cta{background:var(--white);border:1px solid var(--line);border-top:3px solid var(--gold);border-radius:2px;box-shadow:var(--shadow-sm);padding:clamp(26px,4vw,36px);margin:28px 0;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px;}
+.cta .eyebrow{font-size:.72rem;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--gold-deep);}
+.cta .price{font-family:var(--serif);font-size:clamp(2rem,5vw,2.6rem);font-weight:700;color:var(--navy-dark);line-height:1;}
+.cta .sub{color:var(--soft);font-size:.9rem;max-width:460px;line-height:1.6;}
+.cta .row{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;}
+/* Doc frame (wraps the rendered publication) */
+.docframe{background:var(--white);border:1px solid var(--line);border-radius:2px;overflow:hidden;margin:4px 0;}
+.empty{background:var(--white);border:1px dashed #D7DBE0;border-radius:2px;padding:56px 32px;text-align:center;color:var(--soft);margin:40px 0;}
+.flash{background:#FBF6EA;border:1px solid var(--gold-light);color:#8A6D23;border-radius:2px;padding:12px 16px;font-size:.9rem;margin:18px 0;}
+/* Footer */
+.foot{background:var(--navy-dark);color:rgba(255,255,255,.6);margin-top:60px;}
+.foot-in{max-width:1040px;margin:0 auto;padding:40px clamp(18px,4vw,32px);display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between;align-items:center;font-size:.82rem;}
+.foot a{color:rgba(255,255,255,.72);text-decoration:none;}.foot a:hover{color:var(--gold);}
+.foot .fb{font-family:var(--serif);font-size:1.1rem;color:var(--gold);font-weight:700;}
+.section{padding:48px 0;}
 </style></head><body>
-<div class="topbar"><div class="wrap">
-  <a class="brand" href="/research">CRIPFCnt <b>Research</b></a>
-  <div class="navlinks">
+<header class="topbar"><div class="topbar-in">
+  <a class="brand" href="/research">CRIP<em>F</em>Cnt<span>Research &amp; Publications</span></a>
+  <nav class="navlinks">
     <a href="/research">All research</a>
-    ${opts.user ? `<a href="/research/mine">My library</a>` : ""}
+    ${opts.user ? `<a href="/research/mine" class="hide-sm">My library</a>` : ""}
+    <a href="/scoi" class="hide-sm">SCOI</a>
     <a href="/">Home</a>
-  </div>
-</div></div>
-<div class="wrap">${body}</div>
-<div class="foot">© ${new Date().getFullYear()} CRIPFCnt · Research &amp; Publications · Donald Mataranyika</div>
+  </nav>
+</div></header>
+${body}
+<footer class="foot"><div class="foot-in">
+  <div><span class="fb">CRIPFCnt</span> · Research &amp; Publications</div>
+  <div>© ${new Date().getFullYear()} Donald Mataranyika · <a href="/">cripfcnt.com</a></div>
+</div></footer>
 </body></html>`;
 }
 
@@ -94,24 +137,31 @@ router.get("/research", async (req, res) => {
   try {
     const pubs = await Publication.find({ status: "published" }).sort({ createdAt: -1 }).lean();
     const cards = pubs.map((p) => `
-      <div class="card">
-        <a class="card-top" href="/research/${esc(p.slug)}" style="text-decoration:none">
+      <article class="card">
+        <a class="card-top" href="/research/${esc(p.slug)}">
           <div class="card-eyebrow">${esc(p.series || "CRIPFCnt Research")}</div>
           <h3 class="card-title">${esc(p.title)}</h3>
           ${p.subtitle ? `<div class="card-sub">${esc(p.subtitle)}</div>` : ""}
+          ${p.sourceChannel ? `<span class="card-chan">Assessed by ${esc(p.sourceChannel)}</span>` : ""}
         </a>
         <div class="card-body">
           <p class="card-abstract">${esc(p.abstract || "")}</p>
           <div class="card-foot">
-            <span class="card-price">${esc(money(p.priceCents))}</span>
+            <span class="card-price">${esc(money(p.priceCents))}<small>full research</small></span>
             <a class="btn" href="/research/${esc(p.slug)}">Read preview →</a>
           </div>
         </div>
-      </div>`).join("");
+      </article>`).join("");
     const body = `
-      <h1 class="pagehead">Research &amp; Publications</h1>
-      <p class="pagelede">Comparative intellectual research and structured reports. Read the preview free; unlock the full report with a one-time purchase.</p>
-      ${pubs.length ? `<div class="grid">${cards}</div>` : `<div class="empty">No publications yet. Check back soon.</div>`}`;
+      <section class="hero"><div class="hero-in">
+        <div class="label">Research &amp; Publications</div>
+        <h1>Ideas, examined in full.</h1>
+        <p>Comparative intellectual research and structured reports authored by Donald Mataranyika. Read the preview free- unlock the complete report, scorecards and references as a professional PDF.</p>
+        <div class="rule"></div>
+      </div></section>
+      <div class="wrap"><div class="section">
+        ${pubs.length ? `<div class="grid">${cards}</div>` : `<div class="empty">No publications yet. Check back soon.</div>`}
+      </div></div>`;
     res.send(shell("Research & Publications- CRIPFCnt", body, { user: req.user }));
   } catch (err) {
     console.error("[publications listing]", err);
@@ -146,16 +196,25 @@ router.get("/research/mine", ensureAuth, async (req, res) => {
     const cards = purchases.map((pur) => {
       const p = byId[String(pur.publicationId)];
       if (!p) return "";
-      return `<div class="card"><a class="card-top" href="/research/${esc(p.slug)}/read" style="text-decoration:none">
+      return `<article class="card"><a class="card-top" href="/research/${esc(p.slug)}/read">
         <div class="card-eyebrow">${esc(p.series || "CRIPFCnt Research")}</div>
-        <h3 class="card-title">${esc(p.title)}</h3></a>
-        <div class="card-body"><div class="card-foot">
-          <a class="btn-nav btn" href="/research/${esc(p.slug)}/read">Read</a>
+        <h3 class="card-title">${esc(p.title)}</h3>
+        ${p.subtitle ? `<div class="card-sub">${esc(p.subtitle)}</div>` : ""}</a>
+        <div class="card-body"><div class="card-foot" style="border-top:none;padding-top:0;">
+          <a class="btn" href="/research/${esc(p.slug)}/read">Read</a>
           <a class="btn btn-ghost" href="/research/${esc(p.slug)}/download">Download PDF</a>
-        </div></div></div>`;
+        </div></div></article>`;
     }).join("");
-    const body = `<h1 class="pagehead">My Library</h1>
-      ${purchases.length ? `<div class="grid">${cards}</div>` : `<div class="empty">You haven't unlocked any research yet. <a href="/research">Browse research →</a></div>`}`;
+    const body = `
+      <section class="hero"><div class="hero-in">
+        <div class="label">Your Account</div>
+        <h1>My Library</h1>
+        <p>The research you've unlocked- read it online or download the PDF anytime.</p>
+        <div class="rule"></div>
+      </div></section>
+      <div class="wrap"><div class="section">
+        ${purchases.length ? `<div class="grid">${cards}</div>` : `<div class="empty">You haven't unlocked any research yet. <a href="/research" style="color:var(--navy);font-weight:600">Browse research →</a></div>`}
+      </div></div>`;
     res.send(shell("My Library- CRIPFCnt Research", body, { user: req.user }));
   } catch (err) {
     console.error("[research mine]", err);
@@ -167,29 +226,35 @@ router.get("/research/mine", ensureAuth, async (req, res) => {
 router.get("/research/:slug", async (req, res) => {
   try {
     const pub = await Publication.findOne({ slug: req.params.slug, status: "published" }).lean();
-    if (!pub) return res.status(404).send(shell("Not found", `<div class="empty">This research is not available.</div>`, { user: req.user }));
+    if (!pub) return res.status(404).send(shell("Not found", `<div class="wrap"><div class="section"><div class="empty">This research is not available.</div></div></div>`, { user: req.user }));
 
     const owned = req.user ? await hasPurchased(req.user._id, pub._id) : false;
     const previewSource = pub.previewRaw || pub.raw || {};
-    const previewHtml = publicationCompleteHtml(previewSource, { mode: "preview" });
+    const previewHtml = publicationCompleteHtml(previewSource, { mode: "preview", sourceChannel: pub.sourceChannel });
 
     const cta = owned
       ? `<div class="cta">
-           <div style="font-weight:700;color:var(--navy)">You own this research</div>
-           <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center">
-             <a class="btn" href="/research/${esc(pub.slug)}/read">Read full research</a>
+           <div class="eyebrow">Unlocked</div>
+           <div style="font-family:var(--serif);font-size:1.4rem;font-weight:700;color:var(--navy-dark)">You own this research</div>
+           <div class="row">
+             <a class="btn btn-gold" href="/research/${esc(pub.slug)}/read">Read full research →</a>
              <a class="btn btn-ghost" href="/research/${esc(pub.slug)}/download">Download PDF</a>
            </div>
          </div>`
       : `<div class="cta">
+           <div class="eyebrow">Full research · one-time purchase</div>
            <div class="price">${esc(money(pub.priceCents))}</div>
-           <div class="sub">One-time purchase · full research, scorecards, sensitivity analysis &amp; references · downloadable PDF</div>
-           <a class="btn" href="/research/${esc(pub.slug)}/checkout">Unlock full research →</a>
-           ${req.user ? "" : `<div class="sub">You'll sign in first, then return here to pay.</div>`}
+           <div class="sub">Unlock the complete report- full sections, numerical scorecards, sensitivity analysis and the reference register- plus a downloadable, professionally designed PDF.</div>
+           <a class="btn btn-gold" href="/research/${esc(pub.slug)}/checkout">Unlock full research →</a>
+           ${req.user ? "" : `<div class="sub" style="font-size:.82rem">You'll sign in first, then return right here to pay.</div>`}
          </div>`;
 
-    const body = `${cta}${previewHtml}${cta}`;
-    res.send(shell(`${pub.title}- CRIPFCnt Research`, body, { user: req.user }));
+    const body = `<div class="wrap"><div class="section">
+      ${cta}
+      <div class="docframe">${previewHtml}</div>
+      ${cta}
+    </div></div>`;
+    res.send(shell(`${esc(pub.title)}- CRIPFCnt Research`, body, { user: req.user }));
   } catch (err) {
     console.error("[publication preview]", err);
     res.status(500).send("Failed to load research");
@@ -298,10 +363,18 @@ router.get("/research/:slug/read", ensureAuth, async (req, res) => {
 
     if (!owned) return res.redirect(`/research/${pub.slug}`);
 
-    const fullHtml = publicationCompleteHtml(pub.raw || pub.previewRaw || {}, { mode: "full" });
-    const bar = `<div class="cta"><div style="font-weight:700;color:var(--navy)">Full research unlocked</div>
-      <a class="btn" href="/research/${esc(pub.slug)}/download">Download PDF</a></div>`;
-    res.send(shell(`${pub.title}- CRIPFCnt Research`, `${bar}${fullHtml}${bar}`, { user: req.user }));
+    const fullHtml = publicationCompleteHtml(pub.raw || pub.previewRaw || {}, { mode: "full", sourceChannel: pub.sourceChannel });
+    const bar = `<div class="cta">
+        <div class="eyebrow">Unlocked</div>
+        <div style="font-family:var(--serif);font-size:1.4rem;font-weight:700;color:var(--navy-dark)">Full research</div>
+        <a class="btn btn-gold" href="/research/${esc(pub.slug)}/download">Download PDF →</a>
+      </div>`;
+    const body = `<div class="wrap"><div class="section">
+      ${bar}
+      <div class="docframe">${fullHtml}</div>
+      ${bar}
+    </div></div>`;
+    res.send(shell(`${esc(pub.title)}- CRIPFCnt Research`, body, { user: req.user }));
   } catch (err) {
     console.error("[publication read]", err);
     res.status(500).send("Failed to load research");

@@ -126,3 +126,29 @@ fetch('/api/research/featured?limit=6').then(r=>r.json()).then(items=>{
 
 (If `#latest-research` shows nothing, you simply have no **published**
 publications yet- drafts don't appear publicly.)
+
+
+---
+
+## 8. What's new in this version (flexible templates)
+
+- **Prices read from anywhere.** The importer now reads `pricing.launch` /
+  `launch_price` / `individual` / `standard_price`, `suggested_price_usd`,
+  `metadata.price`, or explicit cents. The launch / lowest single-reader tier
+  wins and the full tier table is preserved on the publication. Default stays
+  $9.99 only when no price is found. The admin import screen shows the detected
+  price, and you can always override it in the form or on the list.
+- **AI source channel, highlighted.** `assessment_channel` (e.g. "Google AI",
+  "ChatGPT") or `research_contributors` is captured as `sourceChannel` and shown
+  as an **"Assessed by …"** gold badge on the cover, the preview, the listing
+  cards, the homepage card and the PDF. (Future: filter/choose by channel- the
+  field is stored, so a `?channel=ChatGPT` filter is a small add.)
+- **Default preview.** Upload a full report with **no preview file** and the
+  system builds one automatically: cover + "Assessed by" badge + headline +
+  abstract + keywords + a locked **"What's inside the full report"** contents
+  list (from `table_of_contents`, `sections`, or the report's analytical
+  blocks) + the access notice. If a report embeds a `public_preview` block, that
+  content is used for the preview. Supplying a preview file still overrides.
+- **New shapes supported.** Reports with no `sections[]` (scoreboard / executive
+  summary / methodology objects) render as professional tables automatically.
+  Metadata wrapped in `publication{}` / `public_preview{}` is read correctly.
