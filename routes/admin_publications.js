@@ -83,12 +83,14 @@ async function genPdf(id){const b=event.target;b.disabled=true;b.textContent='Ge
 // ── LIST ──────────────────────────────────────────────────────────────────────
 router.get("/admin/publications", ensureAdmin, async (req, res) => {
   try {
-    const pubs = await Publication.find({}).sort({ createdAt: -1 }).lean();
+    await Publication.ensureSeq();
+    const pubs = await Publication.find({}).sort({ seq: 1, createdAt: 1 }).lean();
     const counts = await PublicationPurchase.aggregate([{ $group: { _id: "$publicationId", n: { $sum: 1 } } }]);
     const sales = Object.fromEntries(counts.map((c) => [String(c._id), c.n]));
 
     const rows = pubs.map((p) => `
       <tr>
+        <td>${p.seq != null ? `No. ${String(p.seq).padStart(2, "0")}` : `<span class="muted">-</span>`}</td>
         <td><strong>${esc(p.title)}</strong><br><span class="muted">/research/${esc(p.slug)}</span></td>
         <td>${esc(money(p.priceCents))}</td>
         <td><span class="pill ${p.status === "published" ? "pill-pub" : "pill-draft"}">${esc(p.status)}</span></td>
@@ -111,7 +113,7 @@ router.get("/admin/publications", ensureAdmin, async (req, res) => {
       <h1>Publications &amp; Research</h1>
       <p class="lede">Upload research, set a price, publish, and let readers unlock the full PDF for ${esc(money(999))} (default). SCOI reports are managed separately and are unaffected.</p>
       <p><a class="btn" href="/admin/publications/new">+ Upload new publication</a></p>
-      ${pubs.length ? `<table><thead><tr><th>Title</th><th>Price</th><th>Status</th><th>PDF</th><th>Sales</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`
+      ${pubs.length ? `<table><thead><tr><th>No.</th><th>Title</th><th>Price</th><th>Status</th><th>PDF</th><th>Sales</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`
         : `<div class="flash">No publications yet. Click <strong>Upload new publication</strong> to add your first one.</div>`}`;
     res.send(shell("Publications Admin", body));
   } catch (err) {
@@ -125,7 +127,7 @@ router.get("/admin/publications/new", ensureAdmin, (req, res) => {
   const body = `
     <p><a class="muted" href="/admin/publications">← Back to list</a></p>
     <h1>Upload a publication</h1>
-    <p class="lede">Provide the <strong>full (paid)</strong> research, and optionally a <strong>preview</strong> teaser. Each can be a <code>.json</code> file or pasted JSON. Templates are flexible- any structure is preserved and rendered.</p>
+    <p class="lede">Provide the <strong>full (paid)</strong> research, and optionally a <strong>preview</strong> teaser. Each can be a <code>.json</code> file or pasted JSON. Templates are flexible - any structure is preserved and rendered.</p>
     <div class="hint">If you don't supply a preview, readers see an auto-generated teaser (cover + abstract + keywords). Price defaults to <strong>${esc(money(999))}</strong> when your JSON has none; you can change it anytime.</div>
     <form class="card" method="POST" action="/admin/publications" enctype="multipart/form-data">
       <div class="row2">
@@ -199,7 +201,7 @@ router.get("/admin/publications/:id", ensureAdmin, async (req, res) => {
 
     const body = `
       <p><a class="muted" href="/admin/publications">← Back to list</a></p>
-      ${req.query.created ? `<div class="flash">✅ Publication imported. It's a <strong>draft</strong>- click Publish when ready.</div>` : ""}
+      ${req.query.created ? `<div class="flash">✅ Publication imported. It's a <strong>draft</strong> - click Publish when ready.</div>` : ""}
       <h1>${esc(pub.title)}</h1>
       <p class="lede">${esc(pub.subtitle || "")}</p>
       <div class="card">
@@ -220,7 +222,7 @@ router.get("/admin/publications/:id", ensureAdmin, async (req, res) => {
       <div style="border:1px solid var(--ln);border-radius:14px;overflow:hidden;margin-bottom:30px">${previewHtml}</div>
       <h2 style="font-size:1.1rem">Full research (paid)</h2>
       <div style="border:1px solid var(--ln);border-radius:14px;overflow:hidden">${fullHtml}</div>`;
-    res.send(shell(`${pub.title}- Admin`, body));
+    res.send(shell(`${pub.title} - Admin`, body));
   } catch (err) {
     console.error("[admin publication view]", err);
     res.status(500).send("Failed to load");
@@ -244,6 +246,7 @@ router.post("/admin/publications/:id/status", ensureAdmin, async (req, res) => {
     if (!pub) return res.status(404).json({ error: "Not found" });
     pub.status = pub.status === "published" ? "draft" : "published";
     await pub.save();
+    if (pub.status === "published") await Publication.ensureSeq();  // assign the next catalog number
     return res.json({ success: true, status: pub.status });
   } catch (err) { console.error("[admin publication status]", err); return res.status(500).json({ error: err.message }); }
 });

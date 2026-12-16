@@ -1,4 +1,4 @@
-# Publications / Research subsystem- integration (cripfcnt.com)
+# Publications / Research subsystem - integration (cripfcnt.com)
 
 Everything here is **additive**. It adds new files, two router mounts, and one
 `if` branch in the Stripe webhook. It does **not** touch SCOI, subscriptions,
@@ -27,14 +27,14 @@ installs.
 
 ---
 
-## 2. server.js- add 2 imports (near your other route imports, ~line 101)
+## 2. server.js - add 2 imports (near your other route imports, ~line 101)
 
 ```js
 import publicationsRoutes from "./routes/publications.js";
 import adminPublicationsRoutes from "./routes/admin_publications.js";
 ```
 
-## 3. server.js- add 2 mounts (AFTER passport/session + body parsers; put them
+## 3. server.js - add 2 mounts (AFTER passport/session + body parsers; put them
 right next to `app.use(foundersRoutes)`)
 
 ```js
@@ -45,12 +45,12 @@ app.use(adminPublicationsRoutes);  // /admin/publications ...
 > Order note: these must come **after** `app.use(passport.session())` (so
 > `req.user` exists) and after the JSON/urlencoded body parsers (so the price
 > form posts). Mounting beside `foundersRoutes` satisfies both. They define
-> their own full paths, so a root mount (no prefix) is correct- the same
+> their own full paths, so a root mount (no prefix) is correct - the same
 > pattern as `app.use(foundersRoutes)`.
 
 ---
 
-## 4. routes/stripe_webhook.js- add ONE branch
+## 4. routes/stripe_webhook.js - add ONE branch
 
 At the top, add the import:
 
@@ -74,7 +74,7 @@ other `meta.type` branches, add:
 
 That's the whole webhook change. (Even without it, purchases still complete:
 the `/research/:slug/read` page verifies the Stripe session server-side as a
-fallback- exactly like your SCOI success page. The webhook just makes it
+fallback - exactly like your SCOI success page. The webhook just makes it
 instant and generates the PDF ahead of time.)
 
 ---
@@ -125,7 +125,7 @@ fetch('/api/research/featured?limit=6').then(r=>r.json()).then(items=>{
 ```
 
 (If `#latest-research` shows nothing, you simply have no **published**
-publications yet- drafts don't appear publicly.)
+publications yet - drafts don't appear publicly.)
 
 
 ---
@@ -141,7 +141,7 @@ publications yet- drafts don't appear publicly.)
 - **AI source channel, highlighted.** `assessment_channel` (e.g. "Google AI",
   "ChatGPT") or `research_contributors` is captured as `sourceChannel` and shown
   as an **"Assessed by …"** gold badge on the cover, the preview, the listing
-  cards, the homepage card and the PDF. (Future: filter/choose by channel- the
+  cards, the homepage card and the PDF. (Future: filter/choose by channel - the
   field is stored, so a `?channel=ChatGPT` filter is a small add.)
 - **Default preview.** Upload a full report with **no preview file** and the
   system builds one automatically: cover + "Assessed by" badge + headline +
@@ -152,3 +152,35 @@ publications yet- drafts don't appear publicly.)
 - **New shapes supported.** Reports with no `sections[]` (scoreboard / executive
   summary / methodology objects) render as professional tables automatically.
   Metadata wrapped in `publication{}` / `public_preview{}` is read correctly.
+
+
+---
+
+## 9. Catalog sequence numbers (unique, ordered - no repeats)
+
+Publications are numbered with a single running catalog number, in upload order
+(oldest = No. 01), so repeated module numbers (several "Study Textbook No. 06")
+no longer collide.
+
+- New field `seq` on the Publication model, back-filled automatically by
+  `Publication.ensureSeq()` - called on the `/research` listing, the featured
+  API, and the admin list. **No migration step**: the first time any of those
+  loads after you deploy, every published publication gets numbered by
+  `createdAt` order, continuing after the current highest number. A publication
+  gets its number the moment it is **published**.
+- The displayed series label is rewritten for the number only: an existing
+  "No. NN" in the series is replaced with the catalog number (so the theme name
+  is kept), and a series with no number gets " · No. NN" appended. The stored
+  `series` text is never changed - this is display-only.
+- `/research`, the featured feed and the admin list are ordered by `seq`
+  ascending (reading order, No. 01 first).
+- To renumber everything from scratch (e.g. after deleting some), clear the
+  field once in Mongo and let it rebuild: `db.publications.updateMany({}, { $unset: { seq: "" } })`
+  then load `/admin/publications`. To pin a specific publication to a specific
+  number, set its `seq` directly in Mongo; `ensureSeq()` only fills blanks and
+  always continues above the current maximum, so it won't overwrite yours.
+
+Changed files: `models/publication.js`, `routes/publications.js`,
+`routes/admin_publications.js`, `utils/publicationCompleteHtml.js`.
+`server.js` and `views/website/index.hbs` are unchanged (the homepage cards
+don't show the series line, so nothing repeats there).

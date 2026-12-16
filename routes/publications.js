@@ -1,7 +1,7 @@
 // routes/publications.js
 // ─────────────────────────────────────────────────────────────────────────────
 // PUBLIC Publications / Research subsystem + Stripe-gated download.
-// Completely additive- new paths under /research and /api/research, a new
+// Completely additive - new paths under /research and /api/research, a new
 // Stripe metadata.type ("publication_purchase"), new collections. Nothing in
 // SCOI, subscriptions, grocery, founders or 8QT is touched.
 //
@@ -31,12 +31,23 @@ const money = (c) => `$${((c || 0) / 100).toFixed(2)}`;
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-// ── Shared page shell (self-contained- no layout/partial dependency) ─────────
+// Build the displayed series label with the unique running number. Replaces any
+// existing "No. NN" in the series with the catalog seq (so repeated module
+// numbers become unique); if the series has no number, appends " · No. NN".
+function seqLabel(series, seq) {
+  const base = String(series || "CRIPFCnt - Research & Publications");
+  if (seq == null || !Number.isFinite(Number(seq))) return base;
+  const nn = String(seq).padStart(2, "0");
+  if (/No\.?\s*\d+/i.test(base)) return base.replace(/No\.?\s*0*\d+/i, `No. ${nn}`);
+  return `${base} · No. ${nn}`;
+}
+
+// ── Shared page shell (self-contained - no layout/partial dependency) ─────────
 function shell(title, body, opts = {}) {
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
-<meta name="description" content="Comparative intellectual research and structured reports by Donald Mataranyika- CRIPFCnt.">
+<meta name="description" content="Comparative intellectual research and structured reports by Donald Mataranyika - CRIPFCnt.">
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Inter:wght@400;500;600;700;800&display=swap');
 :root{
@@ -135,11 +146,12 @@ async function hasPurchased(userId, publicationId) {
 // ── PUBLIC LISTING ────────────────────────────────────────────────────────────
 router.get("/research", async (req, res) => {
   try {
-    const pubs = await Publication.find({ status: "published" }).sort({ createdAt: -1 }).lean();
+    await Publication.ensureSeq();
+    const pubs = await Publication.find({ status: "published" }).sort({ seq: 1, createdAt: 1 }).lean();
     const cards = pubs.map((p) => `
       <article class="card">
         <a class="card-top" href="/research/${esc(p.slug)}">
-          <div class="card-eyebrow">${esc(p.series || "CRIPFCnt Research")}</div>
+          <div class="card-eyebrow">${esc(seqLabel(p.series, p.seq))}</div>
           <h3 class="card-title">${esc(p.title)}</h3>
           ${p.subtitle ? `<div class="card-sub">${esc(p.subtitle)}</div>` : ""}
           ${p.sourceChannel ? `<span class="card-chan">Assessed by ${esc(p.sourceChannel)}</span>` : ""}
@@ -156,13 +168,13 @@ router.get("/research", async (req, res) => {
       <section class="hero"><div class="hero-in">
         <div class="label">Research &amp; Publications</div>
         <h1>Ideas, examined in full.</h1>
-        <p>Comparative intellectual research and structured reports authored by Donald Mataranyika. Read the preview free- unlock the complete report, scorecards and references as a professional PDF.</p>
+        <p>Comparative intellectual research and structured reports authored by Donald Mataranyika. Read the preview free - unlock the complete report, scorecards and references as a professional PDF.</p>
         <div class="rule"></div>
       </div></section>
       <div class="wrap"><div class="section">
         ${pubs.length ? `<div class="grid">${cards}</div>` : `<div class="empty">No publications yet. Check back soon.</div>`}
       </div></div>`;
-    res.send(shell("Research & Publications- CRIPFCnt", body, { user: req.user }));
+    res.send(shell("Research & Publications - CRIPFCnt", body, { user: req.user }));
   } catch (err) {
     console.error("[publications listing]", err);
     res.status(500).send("Failed to load research");
@@ -173,9 +185,10 @@ router.get("/research", async (req, res) => {
 router.get("/api/research/featured", async (req, res) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 6, 24);
-    const pubs = await Publication.find({ status: "published" }).sort({ createdAt: -1 }).limit(limit).lean();
+    await Publication.ensureSeq();
+    const pubs = await Publication.find({ status: "published" }).sort({ seq: 1, createdAt: 1 }).limit(limit).lean();
     res.json(pubs.map((p) => ({
-      slug: p.slug, title: p.title, subtitle: p.subtitle || null, series: p.series || null,
+      slug: p.slug, title: p.title, subtitle: p.subtitle || null, seq: p.seq ?? null, series: seqLabel(p.series, p.seq),
       abstract: p.abstract || null, keywords: p.keywords || [],
       price: (p.priceCents || 0) / 100, priceDisplay: money(p.priceCents),
       url: `/research/${p.slug}`
@@ -197,7 +210,7 @@ router.get("/research/mine", ensureAuth, async (req, res) => {
       const p = byId[String(pur.publicationId)];
       if (!p) return "";
       return `<article class="card"><a class="card-top" href="/research/${esc(p.slug)}/read">
-        <div class="card-eyebrow">${esc(p.series || "CRIPFCnt Research")}</div>
+        <div class="card-eyebrow">${esc(seqLabel(p.series, p.seq))}</div>
         <h3 class="card-title">${esc(p.title)}</h3>
         ${p.subtitle ? `<div class="card-sub">${esc(p.subtitle)}</div>` : ""}</a>
         <div class="card-body"><div class="card-foot" style="border-top:none;padding-top:0;">
@@ -209,13 +222,13 @@ router.get("/research/mine", ensureAuth, async (req, res) => {
       <section class="hero"><div class="hero-in">
         <div class="label">Your Account</div>
         <h1>My Library</h1>
-        <p>The research you've unlocked- read it online or download the PDF anytime.</p>
+        <p>The research you've unlocked - read it online or download the PDF anytime.</p>
         <div class="rule"></div>
       </div></section>
       <div class="wrap"><div class="section">
         ${purchases.length ? `<div class="grid">${cards}</div>` : `<div class="empty">You haven't unlocked any research yet. <a href="/research" style="color:var(--navy);font-weight:600">Browse research →</a></div>`}
       </div></div>`;
-    res.send(shell("My Library- CRIPFCnt Research", body, { user: req.user }));
+    res.send(shell("My Library - CRIPFCnt Research", body, { user: req.user }));
   } catch (err) {
     console.error("[research mine]", err);
     res.status(500).send("Failed to load your library");
@@ -230,7 +243,7 @@ router.get("/research/:slug", async (req, res) => {
 
     const owned = req.user ? await hasPurchased(req.user._id, pub._id) : false;
     const previewSource = pub.previewRaw || pub.raw || {};
-    const previewHtml = publicationCompleteHtml(previewSource, { mode: "preview", sourceChannel: pub.sourceChannel });
+    const previewHtml = publicationCompleteHtml(previewSource, { mode: "preview", sourceChannel: pub.sourceChannel, seriesOverride: seqLabel(pub.series, pub.seq) });
 
     const cta = owned
       ? `<div class="cta">
@@ -244,7 +257,7 @@ router.get("/research/:slug", async (req, res) => {
       : `<div class="cta">
            <div class="eyebrow">Full research · one-time purchase</div>
            <div class="price">${esc(money(pub.priceCents))}</div>
-           <div class="sub">Unlock the complete report- full sections, numerical scorecards, sensitivity analysis and the reference register- plus a downloadable, professionally designed PDF.</div>
+           <div class="sub">Unlock the complete report - full sections, numerical scorecards, sensitivity analysis and the reference register - plus a downloadable, professionally designed PDF.</div>
            <a class="btn btn-gold" href="/research/${esc(pub.slug)}/checkout">Unlock full research →</a>
            ${req.user ? "" : `<div class="sub" style="font-size:.82rem">You'll sign in first, then return right here to pay.</div>`}
          </div>`;
@@ -254,7 +267,7 @@ router.get("/research/:slug", async (req, res) => {
       <div class="docframe">${previewHtml}</div>
       ${cta}
     </div></div>`;
-    res.send(shell(`${esc(pub.title)}- CRIPFCnt Research`, body, { user: req.user }));
+    res.send(shell(`${esc(pub.title)} - CRIPFCnt Research`, body, { user: req.user }));
   } catch (err) {
     console.error("[publication preview]", err);
     res.status(500).send("Failed to load research");
@@ -349,7 +362,7 @@ router.get("/research/:slug/read", ensureAuth, async (req, res) => {
 
     let owned = await hasPurchased(req.user._id, pub._id);
 
-    // Fallback: webhook may not have fired yet- verify the session server-side.
+    // Fallback: webhook may not have fired yet - verify the session server-side.
     if (!owned && req.query.session_id) {
       try {
         const session = await stripe.checkout.sessions.retrieve(req.query.session_id);
@@ -363,7 +376,7 @@ router.get("/research/:slug/read", ensureAuth, async (req, res) => {
 
     if (!owned) return res.redirect(`/research/${pub.slug}`);
 
-    const fullHtml = publicationCompleteHtml(pub.raw || pub.previewRaw || {}, { mode: "full", sourceChannel: pub.sourceChannel });
+    const fullHtml = publicationCompleteHtml(pub.raw || pub.previewRaw || {}, { mode: "full", sourceChannel: pub.sourceChannel, seriesOverride: seqLabel(pub.series, pub.seq) });
     const bar = `<div class="cta">
         <div class="eyebrow">Unlocked</div>
         <div style="font-family:var(--serif);font-size:1.4rem;font-weight:700;color:var(--navy-dark)">Full research</div>
@@ -374,7 +387,7 @@ router.get("/research/:slug/read", ensureAuth, async (req, res) => {
       <div class="docframe">${fullHtml}</div>
       ${bar}
     </div></div>`;
-    res.send(shell(`${esc(pub.title)}- CRIPFCnt Research`, body, { user: req.user }));
+    res.send(shell(`${esc(pub.title)} - CRIPFCnt Research`, body, { user: req.user }));
   } catch (err) {
     console.error("[publication read]", err);
     res.status(500).send("Failed to load research");

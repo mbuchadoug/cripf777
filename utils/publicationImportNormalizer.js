@@ -1,9 +1,9 @@
 // utils/publicationImportNormalizer.js
 // ─────────────────────────────────────────────────────────────────────────────
-// FLEXIBLE PUBLICATION IMPORT NORMALIZER  (v3- template-agnostic)
+// FLEXIBLE PUBLICATION IMPORT NORMALIZER  (v3 - template-agnostic)
 //
 // Accepts a research / publication in ANY shape (object or pasted JSON/text) and
-// derives the fields the Publication model needs- WITHOUT dropping anything and
+// derives the fields the Publication model needs - WITHOUT dropping anything and
 // WITHOUT ever rejecting a readable document.
 //
 // v3 adds, for the evolving CRIPFCnt templates:
@@ -39,7 +39,7 @@ function mergedMeta(obj) {
   if (isPlain(obj.publication))    sources.push(obj.publication);
   for (const [k, v] of Object.entries(obj)) if (isPlain(v) && /meta(data)?$/i.test(k)) sources.push(v);
   if (isPlain(obj.metadata))       sources.push(obj.metadata);
-  sources.push(obj); // top-level last so explicit nested blocks win? No- we want
+  sources.push(obj); // top-level last so explicit nested blocks win? No - we want
   // top-level title etc. to be available but not override nested; so fold with
   // "first non-empty" semantics instead:
   for (const src of sources) for (const [k, v] of Object.entries(src)) {
@@ -124,8 +124,8 @@ function humanize(key) {
 
 /**
  * normalizePublication(input, { previewInput })
- *   input         : FULL (paid) document- object or JSON/text string
- *   previewInput  : OPTIONAL preview- object or JSON/text string
+ *   input         : FULL (paid) document - object or JSON/text string
+ *   previewInput  : OPTIONAL preview - object or JSON/text string
  * returns { record, raw, previewRaw, priceCents, priceTiers, sourceChannel, warnings[] }
  */
 export function normalizePublication(input, { previewInput } = {}) {
@@ -138,7 +138,7 @@ export function normalizePublication(input, { previewInput } = {}) {
     if (!text) return null;
     try { return JSON.parse(text); }
     catch {
-      warnings.push(`${label} was not valid JSON- imported as plain text.`);
+      warnings.push(`${label} was not valid JSON - imported as plain text.`);
       const firstLine = (text.split("\n").find((l) => l.trim()) || "Imported Publication").trim();
       return { metadata: { title: firstLine.slice(0, 160) }, body: text };
     }
@@ -154,7 +154,7 @@ export function normalizePublication(input, { previewInput } = {}) {
   const record = {};
   record.title    = firstStr(meta.title, full.title, preview && preview.title, full.name, "Untitled Research Publication");
   record.subtitle = firstStr(meta.subtitle, full.subtitle) || undefined;
-  record.series   = firstStr(meta.series, full.series) || "CRIPFCnt- Research & Publications";
+  record.series   = firstStr(meta.series, full.series) || "CRIPFCnt - Research & Publications";
   record.author   = firstStr(meta.founder, meta.author, (isPlain(meta.author) ? meta.author.name : null), full.author, "Donald Mataranyika");
 
   record.slug = slugify(firstStr(meta.suggested_slug, meta.slug, full.slug) || record.title);
@@ -172,8 +172,11 @@ export function normalizePublication(input, { previewInput } = {}) {
 
   record.accessNotice = firstStr(meta.access_notice, meta.validation_notice, meta.price_status) || undefined;
 
-  // ── AI source channel ───────────────────────────────────────────────────────
-  record.sourceChannel = deriveChannel(full, meta) || undefined;
+  // ── AI source channel (fall back to the preview file when the full report
+  //    doesn't name one - e.g. full-text file + manifest preview) ──────────────
+  record.sourceChannel = deriveChannel(full, meta)
+    || (preview && deriveChannel(preview, mergedMeta(preview)))
+    || undefined;
 
   // ── price ────────────────────────────────────────────────────────────────────
   const priced = derivePrice(full, meta);
@@ -188,14 +191,14 @@ export function normalizePublication(input, { previewInput } = {}) {
   // ── preview: supplied, or a generated default ────────────────────────────────
   if (preview) {
     record.previewRaw = clone(preview);
-    warnings.push("Preview file supplied- used as-is.");
+    warnings.push("Preview file supplied - used as-is.");
   } else {
     record.previewRaw = buildDefaultPreview(full, meta, record);
-    warnings.push("No preview file- a default preview was generated (cover + abstract + keywords + contents teaser).");
+    warnings.push("No preview file - a default preview was generated (cover + abstract + keywords + contents teaser).");
   }
 
   // ── human-readable summary for the admin ─────────────────────────────────────
-  warnings.unshift(`Price: $${(priced.cents / 100).toFixed(2)}${priced.tiers ? " (launch tier; full tiers preserved)" : priced.note === "default" ? " (default- none found)" : ""}.`);
+  warnings.unshift(`Price: $${(priced.cents / 100).toFixed(2)}${priced.tiers ? " (launch tier; full tiers preserved)" : priced.note === "default" ? " (default - none found)" : ""}.`);
   if (record.sourceChannel) warnings.push(`Source channel: ${record.sourceChannel}.`);
   if (Array.isArray(full.sections)) warnings.push(`${full.sections.length} section(s) preserved.`);
 
@@ -215,7 +218,7 @@ function buildDefaultPreview(full, meta, record) {
                 || (Array.isArray(meta.keywords) && meta.keywords) || record.keywords || [];
   const headline = firstStr(pp.headline, record.headline, meta.headline_result);
   const notice   = firstStr(pp.validation_notice, record.accessNotice,
-    "Full research- including all sections, scorecards and references- requires a one-time purchase.");
+    "Full research - including all sections, scorecards and references - requires a one-time purchase.");
 
   const preview = {
     metadata: {

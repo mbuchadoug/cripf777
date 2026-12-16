@@ -152,7 +152,7 @@ function renderSection(sec, index) {
   // If the only remaining field is a single text/body string, render it clean.
   let body;
   if (keys.length === 1 && keys[0] === "value") {
-    body = renderValue("", rest.value, 0);              // synthetic wrapper- render directly
+    body = renderValue("", rest.value, 0);              // synthetic wrapper - render directly
   } else if (keys.length === 1 && typeof rest[keys[0]] === "string") {
     body = fmtScalar(keys[0], rest[keys[0]]);
   } else {
@@ -192,14 +192,14 @@ export function publicationCompleteHtml(doc, opts = {}) {
 
   const title    = firstStr(meta.title, doc.title, "Research Publication");
   const subtitle = firstStr(meta.subtitle, doc.subtitle);
-  const series   = firstStr(meta.series, doc.series, "CRIPFCnt- Research & Publications");
+  const series   = firstStr(opts.seriesOverride, meta.series, doc.series, "CRIPFCnt - Research & Publications");
   const author   = firstStr(meta.founder, meta.author && (isPlain(meta.author) ? meta.author.name : meta.author), doc.author, doc.founder, "Donald Mataranyika");
   const date     = firstStr(meta.assessment_date, meta.publication_date, meta.date, meta.source_assessment_date, doc.assessment_date, doc.date);
   const channel  = firstStr(opts.sourceChannel, meta.assessment_channel,
     Array.isArray(doc.research_contributors) ? doc.research_contributors.join(" & ") : null);
   const headline = firstStr(doc.headline, meta.headline, meta.headline_result);
 
-  // Keys that are metadata wrappers / cover data- never rendered as body sections.
+  // Keys that are metadata wrappers / cover data - never rendered as body sections.
   const skip = new Set([
     "_id", "__v", "id", "metadata", "meta", "report_metadata", "reportMetadata",
     "publication", "public_preview", "paywall", "pricing", "table_of_contents",
@@ -227,8 +227,10 @@ export function publicationCompleteHtml(doc, opts = {}) {
   const abstract   = firstStr(doc.abstract, meta.abstract);
   const keywords   = Array.isArray(doc.keywords) ? doc.keywords : (Array.isArray(meta.keywords) ? meta.keywords : null);
   const notice     = firstStr(doc.access_notice, meta.access_notice, meta.validation_notice);
-  const contents   = Array.isArray(doc.contents) ? doc.contents : null;
-  const highlights = isPlain(doc.research_highlights) ? doc.research_highlights : null;
+  const contents   = Array.isArray(doc.contents) ? doc.contents
+                   : (Array.isArray(doc.table_of_contents) ? doc.table_of_contents : null);
+  const highlights = isPlain(doc.research_highlights) ? doc.research_highlights
+                   : (isPlain(meta.research_highlights) ? meta.research_highlights : null);
 
   const lead = `
     ${headline ? `<div class="pub-headline">${esc(headline)}</div>` : ""}
