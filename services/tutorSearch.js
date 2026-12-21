@@ -26,6 +26,7 @@ import {
 } from "./schoolPlans.js";
 
 const MAX_RESULTS = 40;
+const ENQUIRY_MAX = 900;   // characters a parent can type in one enquiry to a tutor
 
 // ── Synonyms → canonical subject id ──────────────────────────────────────────
 const SUBJECT_SYNONYMS = {
@@ -471,14 +472,15 @@ export async function startTutorEnquiry(from, tutorId, biz, saveBiz) {
   const phone = from.replace(/\D+/g, "");
   await UserSession.findOneAndUpdate(
     { phone },
-    { $set: { "tempData.tutorEnquiryState": "tutor_parent_enquiry", "tempData.enquiryTutorId": String(tutorId) } },
+    { $set: { "tempData.tutorEnquiryState": "tutor_parent_enquiry", "tempData.enquiryTutorId": String(tutorId),
+              "tempData.tutorEnquiryAt": new Date() } },
     { upsert: true }
   );
 
   return sendText(from,
 `✉️ *Send an Enquiry to ${t.businessName}*
 
-Type your question or message below and we'll send it to the tutor with your number so they can reply.
+Type your question or message below (up to ${ENQUIRY_MAX} characters) and we'll send it to the tutor with your number so they can reply.
 
 _Example: "Do you have space for O-Level Maths on weekends? What are your rates?"_
 
@@ -503,6 +505,10 @@ export async function handleTutorEnquiryState({ from, text, biz, saveBiz }) {
   }
   if (!message || message.length < 3) {
     await sendText(from, "❌ Please type your question or message (at least 3 characters).");
+    return true;
+  }
+  if (message.length > ENQUIRY_MAX) {
+    await sendText(from, `✂️ Your message is *${message.length} characters* - the limit is *${ENQUIRY_MAX}*. Please shorten it and send it again (or type *cancel*).`);
     return true;
   }
 
@@ -534,9 +540,32 @@ The tutor has your number and will contact you on this WhatsApp.${display ? "\n\
   });
 }
 
+// ── Deliver a parent's enquiry to the tutor (and their notification numbers) ──
+// WhatsApp only delivers free text to people who messaged the bot in the last 24h
+// - and the API still answers 200 when it drops the message. So:
+//   • tutor messaged the bot in the last ~23h → rich text (parent's wa.me link)
+//   • otherwise → approved template, delivered any time:
+//       1. ZQ_TUTOR_ENQUIRY_TEMPLATE (default "tutor_new_enquiry") once Meta approves it
+//       2. "school_new_enquiry" (already approved, same 4 variables) as the bridge
+//   • last resort → plain text
+// The admin numbers also get it in Live Activity (type "quote").
+function _normZw(p = "") {
+  let d = String(p || "").replace(/\D+/g, "");
+  if (d.startsWith("0") && d.length === 10) d = "263" + d.slice(1);
+  return d;
+}
+async function _inWindow(phone) {
+  try {
+    const PhoneContact = (await import("../models/phoneContact.js")).default;
+    const c = await PhoneContact.findOne({ phone: _normZw(phone) }, { updatedAt: 1 }).lean();
+    return !!c?.updatedAt && Date.now() - new Date(c.updatedAt).getTime() < 23 * 3600 * 1000;
+  } catch (_) { return false; }
+}
 async function _notifyTutorEnquiry(tutor, parentPhone, message) {
-  const display = parentPhone.startsWith("263") ? "0" + parentPhone.slice(3) : parentPhone;
-  const targets = [...new Set([tutor.phone, ...(tutor.notificationContacts || [])].filter(Boolean))];
+  const parent  = _normZw(parentPhone);
+  const display = parent.startsWith("263") ? "0" + parent.slice(3) : parent;
+  const targets = [...new Set([tutor.phone, ...(tutor.notificationContacts || [])].map(_normZw).filter(Boolean))];
+  const ts = new Date().toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Harare" });
   const body =
 `📩 *New tutor enquiry from ZimQuote!*
 
@@ -545,10 +574,85 @@ A parent is interested in your lessons.
 💬 _"${message}"_
 
 📞 Reply to them on: *${display}*
+👉 wa.me/${parent}
 
 Contact them soon - fast replies win students.`;
+  const oneLine = String(message).replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim().slice(0, 900) || "-";
+  const tpl = process.env.ZQ_TUTOR_ENQUIRY_TEMPLATE || "tutor_new_enquiry";
+  let delivered = 0;
   for (const to of targets) {
-    try { await sendText(to, body); }
-    catch (e) { console.warn("[Tutor enquiry notify] failed for", to, e.message); }
+    if (to === parent) continue;
+    let ok = false;
+    if (await _inWindow(to)) {
+      try { await sendText(to, body); ok = true; console.log(`[Tutor enquiry] text → ${to} (in window)`); }
+      catch (e) { console.warn("[Tutor enquiry] text failed for", to, e.message); }
+    }
+    if (!ok) {
+      try {
+        const { _sendTemplate } = await import("./buyerRequestNotifications.js");
+        try {
+          await _sendTemplate(to, tpl, [tutor.businessName || "Tutor", display, oneLine, ts]);
+          ok = true; console.log(`[Tutor enquiry] template ${tpl} → ${to}`);
+        } catch (e1) {
+          console.warn(`[Tutor enquiry] ${tpl} failed for ${to}: ${e1?.response?.data?.error?.message || e1.message} → school_new_enquiry`);
+          await _sendTemplate(to, "school_new_enquiry", [`${tutor.businessName || "Tutor"} (private tutor)`, display, oneLine, ts]);
+          ok = true; console.log(`[Tutor enquiry] template school_new_enquiry → ${to}`);
+        }
+      } catch (e2) {
+        console.warn(`[Tutor enquiry] templates failed for ${to}: ${e2?.response?.data?.error?.message || e2.message} → text`);
+        try { await sendText(to, body); } catch (_) {}
+      }
+    }
+    if (ok) delivered++;
+  }
+  try {
+    const { adminActivity } = await import("./adminActivity.js");
+    adminActivity({
+      type: "quote", kind: "tutor_enquiry", phone: parent,
+      title: `Tutor enquiry → ${tutor.businessName || "Tutor"}`,
+      detail: `"${oneLine}"${delivered ? "" : " · ⚠️ tutor may not have received it"}`,
+      subject: `${tutor._id}|${oneLine.slice(0, 40)}`, link: `/zq-admin/suppliers/${tutor._id}`
+    }).catch(() => {});
+  } catch (_) {}
+  return delivered;
+}
+
+/**
+ * Runs FIRST for every message (chatbotEngine core, next to the reviews hook):
+ * while a parent is writing an enquiry to a tutor, their typed text is the
+ * enquiry - never a search, a city, a school number or a menu number.
+ * A button tap / link / menu word leaves the enquiry and is handled normally.
+ */
+export async function handleEarlyTutorEnquiry({ from, action }) {
+  try {
+    const raw = typeof action === "string" ? action.trim() : "";
+    if (!raw || raw === "__document_uploaded__") return false;
+    const phone = from.replace(/\D+/g, "");
+    const { default: UserSession } = await import("../models/userSession.js");
+    const s = await UserSession.findOne({ phone }, { "tempData.tutorEnquiryState": 1, "tempData.tutorEnquiryAt": 1 }).lean();
+    if (s?.tempData?.tutorEnquiryState !== "tutor_parent_enquiry") return false;
+
+    const { getBizForPhone, saveBizSafe } = await import("./bizHelpers.js");
+    const biz = await getBizForPhone(from).catch(() => null);
+    const _leave = async () => {
+      await UserSession.updateOne({ phone }, { $unset: { "tempData.tutorEnquiryState": "", "tempData.enquiryTutorId": "", "tempData.tutorEnquiryAt": "" } });
+      if (biz && biz.sessionState === "tutor_parent_enquiry") {
+        biz.sessionState = "ready";
+        biz.sessionData = { ...(biz.sessionData || {}), enquiryTutorId: null };
+        try { await saveBizSafe(biz); } catch (_) {}
+      }
+    };
+    const at = s.tempData.tutorEnquiryAt ? new Date(s.tempData.tutorEnquiryAt).getTime() : 0;
+    if (at && Date.now() - at > 2 * 3600 * 1000) { await _leave(); return false; }      // stale (2h)
+    const isButtonOrLink = !/\s/.test(raw) && /^[a-z0-9]+(?:[_:][a-z0-9.\-]+)+$/i.test(raw);
+    if (isButtonOrLink || /^(hi|hie|hello|hey|menu|main menu|start|home|back|help|0|00|#)$/i.test(raw)) {
+      await _leave();
+      return false;
+    }
+    const r = await handleTutorEnquiryState({ from, text: raw, biz, saveBiz: biz ? saveBizSafe : async () => {} });
+    return r !== false;
+  } catch (e) {
+    console.error("[TUTOR ENQUIRY EARLY]", e.message);
+    return false;
   }
 }

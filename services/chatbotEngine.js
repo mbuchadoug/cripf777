@@ -3642,6 +3642,13 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
       const { handleReviewMessage } = await import("./reviews.js");
       if (await handleReviewMessage({ from, action })) return;
     } catch (err) { console.error("[REVIEWS INTERCEPT]", err.message); }
+    // ── TUTOR ENQUIRY (services/tutorSearch.js) - while a parent is typing an
+    // enquiry to a tutor, that text is the enquiry: it is sent to the tutor
+    // before any search / city / school-number handler can catch it.
+    try {
+      const { handleEarlyTutorEnquiry } = await import("./tutorSearch.js");
+      if (await handleEarlyTutorEnquiry({ from, action })) return;
+    } catch (err) { console.error("[TUTOR ENQUIRY INTERCEPT]", err.message); }
   }
 
   const text = typeof action === "string" ? action.trim() : "";

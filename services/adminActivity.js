@@ -192,7 +192,7 @@ export async function adminActivity(a = {}) {
     const phone = normPhone(a.phone);
     if (!phone) return null;
     const title = _cut(a.title || ACTIVITY_TYPES[type].label, 160);
-    const detail = _cut(a.detail || "", 300);
+    const detail = _cut(a.detail || "", 600);   // full review comments (≤500) fit; templates still use 300
     const activity = { type, kind: a.kind || type, title, detail, link: a.link || "", subject: String(a.subject || "") };
 
     // 1) Save (search logs + live feed)

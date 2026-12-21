@@ -297,7 +297,7 @@ async function notifyAdmins(review, target) {
       kind: `review_${target.kind}`,
       phone: review.reviewerPhone,
       title: `${stars(review.rating)} ${review.rating}/5 for ${target.name} (${KIND_LABEL[target.kind] || target.kind})`,
-      detail: [review.comment ? `"${cut(review.comment, 220)}"` : "no comment", review.editedAt ? "updated" : "", _sourceLabel(review.source), ...flags]
+      detail: [review.comment ? `"${String(review.comment).trim()}"` : "no comment", review.editedAt ? "updated" : "", _sourceLabel(review.source), ...flags]
         .filter(Boolean).join(" · "),
       link: `/zq-admin/reviews?id=${review._id}`,
       subject: `${review._id}|${review.rating}|${(review.comment || "").length}`,
@@ -335,7 +335,8 @@ function scheduleNotify(reviewId, opts) {
 // ═════════════════════════════════════════════════════════════════════════════
 function _reviewLine(r) {
   const who = `${r.verified ? "✔ " : ""}Customer ${maskPhone(r.reviewerPhone)}`;
-  return `${stars(r.rating)}${r.comment ? ` "${cut(r.comment, 130)}"` : ""}\n   _${who} · ${fmtDate(r.createdAt)}_`;
+  // Full comment - never shortened (comments are capped at COMMENT_MAX when written)
+  return `${stars(r.rating)}${r.comment ? ` "${String(r.comment).trim()}"` : ""}\n   _${who} · ${fmtDate(r.createdAt)}_`;
 }
 
 async function _summary(target) {
@@ -356,28 +357,33 @@ export async function showReviews(from, t, id, { page = 0, intro = "" } = {}) {
   ]);
 
   const isOwner = target.phones.includes(me);
-  let body = (intro ? intro + "\n\n" : "") +
-    `${KIND_ICON[target.kind] || "⭐"} *Reviews - ${target.name}*\n${await _summary(target)}`;
+  const head = `${KIND_ICON[target.kind] || "⭐"} *Reviews - ${target.name}*\n${await _summary(target)}`;
+  // Every review is shown in FULL. A WhatsApp menu body holds ~1,000 characters,
+  // so when the reviews are longer they go out as their own message first
+  // (up to 4,096 characters - a page of 5 full reviews always fits).
+  let reviewsBlock = "";
   if (list.length) {
-    const lines = [];
-    for (const r of list) {
-      const l = _reviewLine(r);
-      if ((body + "\n\n" + lines.concat(l).join("\n\n")).length > 880) break;
-      lines.push(l);
-    }
-    body += "\n\n" + lines.join("\n\n");
-    if (total > (page + 1) * PAGE) body += `\n\n_${total - (page + 1) * PAGE} more…_`;
+    reviewsBlock = list.map(_reviewLine).join("\n\n");
+    if (total > (page + 1) * PAGE) reviewsBlock += `\n\n_${total - (page + 1) * PAGE} more - tap *📖 More reviews*_`;
+  }
+  let body = (intro ? intro + "\n\n" : "") + head + (reviewsBlock ? "\n\n" + reviewsBlock : "");
+  const tail = isOwner
+    ? "\n\n_This is your own profile - customers rate you here._"
+    : mine
+      ? `\n\nYou rated this ${stars(mine.rating)} on ${fmtDate(mine.updatedAt || mine.createdAt)}. Tap a star to update it.`
+      : `\n\n👇 *Tap Rate to add yours* - one tap, takes 5 seconds.`;
+  if ((body + tail).length > 1000) {
+    await sendText(from, ((intro ? intro + "\n\n" : "") + head + "\n\n" + reviewsBlock).slice(0, 4090));
+    body = `⭐ *${target.name}*${(target.reviewCount || 0) > 0 ? ` · ${Number(target.rating).toFixed(1)}/5` : ""}`;
   }
   if (isOwner) {
-    await sendButtons(from, { text: (body + "\n\n_This is your own profile - customers rate you here._").slice(0, 1020), buttons: [
+    await sendButtons(from, { text: (body + tail).slice(0, 1020), buttons: [
       btn(`rv_link_${t}_${target.id}`, "🔗 My review link"),
       btn(`rv_back_${t}_${target.id}`, "⬅ Back")
     ] });
     return true;
   }
-  body += mine
-    ? `\n\nYou rated this ${stars(mine.rating)} on ${fmtDate(mine.updatedAt || mine.createdAt)}. Tap a star to update it.`
-    : `\n\n👇 *Tap Rate to add yours* - one tap, takes 5 seconds.`;
+  body += tail;
 
   const rows = STAR_ROWS.map(s => ({ id: `rv_rate_${t}_${target.id}_${s.n}`, title: s.title, description: s.description }));
   if (total > (page + 1) * PAGE) rows.push({ id: `rv_more_${t}_${target.id}_${page + 1}`, title: "📖 More reviews", description: `Next ${Math.min(PAGE, total - (page + 1) * PAGE)}` });
@@ -413,8 +419,8 @@ async function _rate(from, t, id, n, { source = "profile" } = {}) {
   await sendButtons(from, {
     text:
       `${stars(n)} *Saved - ${n}/5 for ${target.name}.* Thank you!\n\n` +
-      `✍️ Want to add a short comment? Just *type it now* (what was good or bad).\n` +
-      (res.prev?.comment ? `\n_Your earlier comment: "${cut(res.prev.comment, 120)}" - type a new one to replace it._\n` : "") +
+      `✍️ Want to add a comment? Just *type it now* - what was good or bad (up to *${COMMENT_MAX} characters*).\n` +
+      (res.prev?.comment ? `\n_Your earlier comment: "${String(res.prev.comment).trim()}" - type a new one to replace it._\n` : "") +
       `\nOr tap *No comment* to finish.`,
     buttons: [btn(`rv_skip_${t}_${target.id}`, "✅ No comment"), btn(`rv_undo_${t}_${target.id}`, "↩️ Undo rating")]
   });
@@ -436,7 +442,7 @@ async function _finish(from, rv, { comment } = {}) {
   const name = target?.name || "them";
   await sendButtons(from, {
     text: `✅ *Your review is live* - thanks for helping other people choose well.\n\n${stars(r.rating)} ${name}` +
-      (comment ? `\n"${cut(comment, 200)}"` : ""),
+      (comment ? `\n"${String(comment).trim()}"` : ""),
     buttons: [btn(`rv_back_${rv.t}_${rv.id}`, "⬅ Back to profile"), btn(`rv_open_${rv.t}_${rv.id}`, "⭐ See reviews"), btn("main_menu_back", "🏠 Main Menu")]
   });
   return true;
@@ -490,14 +496,17 @@ export async function showOwnerReviews(from, t, id) {
   const q = { targetId: new mongoose.Types.ObjectId(target.id), status: "visible" };
   const list = await Review.find(q).sort({ createdAt: -1 }).limit(8).lean();
   let body = `⭐ *My reviews - ${target.name}*\n${await _summary(target)}`;
+  // Full reviews, never shortened; long lists go out as their own message first.
   const lines = [];
   for (const r of list) {
     const l = _reviewLine(r);
-    if ((body + "\n\n" + lines.concat(l).join("\n\n")).length > 850) break;
+    if ((body + "\n\n" + lines.concat(l).join("\n\n")).length > 3900) break;
     lines.push(l);
   }
   body += lines.length ? "\n\n" + lines.join("\n\n") : "\n\nNo written reviews yet.";
-  body += `\n\n💡 Happy customers rarely review unless asked. Send them your review link - one tap and they're rating you.`;
+  const tip = `💡 Happy customers rarely review unless asked. Send them your review link - one tap and they're rating you.`;
+  if ((body + "\n\n" + tip).length > 1000) { await sendText(from, body); body = tip; }
+  else body += "\n\n" + tip;
   await sendButtons(from, { text: body.slice(0, 1020), buttons: [btn(`rv_link_${t}_${target.id}`, "🔗 My review link"), btn("main_menu_back", "🏠 Main Menu")] });
   return true;
 }
@@ -531,7 +540,7 @@ async function _adminSet(from, reviewId, status) {
   const r = res.review, tot = res.totals;
   await sendButtons(from, {
     text: `${status === "hidden" ? "🚫 *Review hidden*" : "✅ *Review restored*"}\n${stars(r.rating)} for ${r.targetName}` +
-      (r.comment ? `\n"${cut(r.comment, 150)}"` : "") +
+      (r.comment ? `\n"${String(r.comment).trim()}"` : "") +
       (tot ? `\n\n${r.targetName} is now ${Number(tot.rating).toFixed(1)}/5 (${tot.reviewCount}).` : ""),
     buttons: [status === "hidden" ? btn(`rv_adm_show_${r._id}`, "↩️ Restore") : btn(`rv_adm_hide_${r._id}`, "🚫 Hide again")]
   });
@@ -604,6 +613,11 @@ export async function handleReviewMessage({ from, action }) {
     }
     if (/^(cancel|stop|undo)$/i.test(a)) return _undo(from, rv.t, rv.id);
     if (/^(skip|no|none|nothing|no comment|n\/a|na|ok|okay)$/i.test(a)) return _finish(from, rv);
+    if (raw.length > COMMENT_MAX) {
+      await sendButtons(from, { text: `✂️ Your comment is *${raw.length} characters* - the limit is *${COMMENT_MAX}*.\n\nPlease shorten it and send it again, or tap *No comment* (your stars are already saved).`,
+        buttons: [btn(`rv_skip_${rv.t}_${rv.id}`, "✅ No comment"), btn(`rv_undo_${rv.t}_${rv.id}`, "↩️ Undo rating")] });
+      return true;
+    }
     if (raw.length < 3 || /^\d{1,2}$/.test(raw)) {
       await sendButtons(from, { text: "✍️ Please type a few words about your experience, or tap *No comment*.",
         buttons: [btn(`rv_skip_${rv.t}_${rv.id}`, "✅ No comment"), btn(`rv_undo_${rv.t}_${rv.id}`, "↩️ Undo rating")] });

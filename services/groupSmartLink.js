@@ -111,8 +111,15 @@ export async function openGroupEntryByNumber({ from, index, type, ids, biz, save
     await sendText(from, `Please reply with a number between 1 and ${ids.length}.`);
     return true;
   }
-  const id = ids[index];
+  let id = ids[index];
   const _sb = biz ? saveBiz : (async () => {});
+  // Mixed list (school group + suggested tutors): ids look like "s:<id>" / "t:<id>"
+  if (type === "mixed") {
+    const m = String(id).match(/^([st]):([a-f0-9]{24})$/i);
+    if (!m) return false;
+    type = m[1].toLowerCase() === "t" ? "tutor" : "school";
+    id = m[2];
+  }
   try {
     if (type === "supplier") {
       import("../models/supplierProfile.js").then(({ default: SP }) => {
@@ -516,6 +523,7 @@ export async function handleGroupAdminCommand({ from, text }) {
 async function _notifyAdminGroupOpened(group, visitorPhone) {
   try {
     if (isNavReplay()) return;   // "back" re-opened this screen - not a new visit
+    if (await _adminGroupActivity("Seller group link opened", group, visitorPhone)) return;
     const { notifyAdminGroupLinkOpened } = await import("./buyerRequestNotifications.js");
     await notifyAdminGroupLinkOpened({
       groupName:    group.name,
@@ -778,17 +786,38 @@ export async function handleSchoolGroupSmartLink({ from, slug, biz, saveBiz }) {
       return `*${i + 1}.* 🏫 ${s.schoolName || "School"}${loc ? `\n     ${loc}${branchTag}` : ""}`;
     }).join("\n\n");
 
-    await _armGroupList(from, "school", orderedSchools.map(s => s._id), biz, saveBiz);
+    // ── Private tutors boost: tutors continue the numbering after the schools ──
+    let _tut = { tutors: [], total: 0, link: "" };
+    try {
+      const _city = orderedSchools.map(s => s.city).find(Boolean) || "";
+      _tut = await getTutorSuggestions({ city: _city, limit: Math.max(0, Math.min(10, GROUP_LIST_MAX - orderedSchools.length)) });
+    } catch (e) { console.warn("[SCHOOL GROUP] tutor suggestions:", e.message); }
+    const _tutorLines = [];
+    for (let i = 0; i < _tut.tutors.length; i++) _tutorLines.push(await tutorListLine(_tut.tutors[i], orderedSchools.length + i + 1));
+    const _totalN = orderedSchools.length + _tut.tutors.length;
+
+    if (_tut.tutors.length) {
+      await _armGroupList(from, "mixed", [
+        ...orderedSchools.map(s => `s:${s._id}`),
+        ..._tut.tutors.map(t => `t:${t._id}`)
+      ], biz, saveBiz);
+    } else {
+      await _armGroupList(from, "school", orderedSchools.map(s => s._id), biz, saveBiz);
+    }
 
     const tagline = group.tagline || "Reply with a number to view a school - fees, facilities and enquire about admissions.";
+    const _tutorBlock = _tut.tutors.length
+      ? `\n\n🧑‍🏫 *Private tutors - extra lessons & exam prep*\n\n${_tutorLines.join("\n\n")}` +
+        (_tut.total > _tut.tutors.length ? `\n\n_+${_tut.total - _tut.tutors.length} more tutors: ${_tut.link}_` : "")
+      : "";
     await sendText(from,
 `🏫 *${group.name}*
 
 ${tagline}
 
-${lines}
+${lines}${_tutorBlock}
 
-👉 *Reply with a number* (1-${orderedSchools.length}) to open that school.
+👉 *Reply with a number* (1-${_totalN}) to open that ${_tut.tutors.length ? "school or tutor" : "school"}.
 
 ${NAV_LINE}`
     );
@@ -907,6 +936,7 @@ export async function handleSchoolGroupRegFlow({ from, slug, biz, saveBiz }) {
 async function _notifyAdminSchoolGroupOpened(group, visitorPhone) {
   try {
     if (isNavReplay()) return;   // "back" re-opened this screen - not a new visit
+    if (await _adminGroupActivity("School group link opened", group, visitorPhone)) return;
     const adminPhone = String(
       process.env.ZQ_ADMIN_PHONE || process.env.ADMIN_WHATSAPP_PHONE || ""
     ).replace(/\D/g, "");
@@ -942,6 +972,7 @@ async function _notifyAdminSchoolTapped(school, visitorPhone) {
       process.env.ZQ_ADMIN_PHONE || process.env.ADMIN_WHATSAPP_PHONE || ""
     ).replace(/\D/g, "");
     if (!adminPhone || adminPhone.length < 10) return;
+    if (await _isAlertPhone(adminPhone)) return;   // already alerted via the "School profile viewed" activity
 
     const timeStr = new Date().toLocaleString("en-GB", {
       day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
@@ -1148,6 +1179,8 @@ export async function removeTutorFromGroup(slug, phone) {
  */
 export async function handleTutorGroupSmartLink({ from, slug, biz, saveBiz, offset = 0 }) {
   try {
+    // Every active tutor belongs in the default Private Tutors group (throttled sync)
+    await syncActiveTutorsToDefaultGroup().catch(() => {});
     const group = await TutorGroup.findOne({ slug: String(slug).toLowerCase().trim() }).lean();
     if (!group || !group.active) return false;
 
@@ -1256,6 +1289,18 @@ ${NAV_LINE}`
 export async function handleTutorGroupTap({ from, action, biz, saveBiz }) {
   const actionStr = String(action || "").trim();
 
+  // ── Route: open the (default) private-tutors list - "🧑‍🏫 Private Tutors" button
+  //    on school search results / school pages. zqtg_open_default or zqtg_open_<slug>
+  if (/^zqtg_open_/i.test(actionStr)) {
+    const want = actionStr.replace(/^zqtg_open_/i, "").trim().toLowerCase();
+    let slug = want && want !== "default" ? want : "";
+    if (!slug) { const g = await getDefaultTutorGroup().catch(() => null); slug = g?.slug || ""; }
+    if (slug && await handleTutorGroupSmartLink({ from, slug, biz, saveBiz })) return true;
+    try { const { startTutorSearch } = await import("./tutorSearch.js"); await startTutorSearch(from, biz, saveBiz); }
+    catch (_) { await sendText(from, "Type *find tutor* to search for private tutors."); }
+    return true;
+  }
+
   // ── Route: search by subject (into the full tutor type-to-search) ─────────
   if (/^zqtg_search_/i.test(actionStr)) {
     try {
@@ -1355,6 +1400,7 @@ export async function handleTutorGroupRegFlow({ from, slug, biz, saveBiz }) {
 async function _notifyAdminTutorGroupOpened(group, visitorPhone) {
   try {
     if (isNavReplay()) return;   // "back" re-opened this screen - not a new visit
+    if (await _adminGroupActivity("Tutor group link opened", group, visitorPhone)) return;
     const adminPhone = String(
       process.env.ZQ_ADMIN_PHONE || process.env.ADMIN_WHATSAPP_PHONE || ""
     ).replace(/\D/g, "");
@@ -1389,6 +1435,7 @@ async function _notifyAdminTutorTapped(tutor, visitorPhone) {
       process.env.ZQ_ADMIN_PHONE || process.env.ADMIN_WHATSAPP_PHONE || ""
     ).replace(/\D/g, "");
     if (!adminPhone || adminPhone.length < 10) return;
+    if (await _isAlertPhone(adminPhone)) return;   // already alerted via the "Tutor profile viewed" activity
 
     const timeStr = new Date().toLocaleString("en-GB", {
       day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
@@ -1437,3 +1484,153 @@ async function _notifyAdminTutorGroupRegTap({ group, visitorPhone }) {
     // Non-critical
   }
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// ─── PRIVATE TUTORS BOOST ─────────────────────────────────────────────────────
+//
+//  • Every ACTIVE tutor is automatically in the default "Private Tutors" group
+//    (models/supplierProfile.js calls ensureTutorInDefaultGroup() when a tutor
+//    is activated; the whole list is also re-synced at most every 10 minutes).
+//  • School searches and school group links suggest these tutors in a numbered
+//    list (reply with a number → tutor profile → tutor is notified).
+//
+//  Which group is "the" private-tutors group:
+//    1. .env ZQ_TUTOR_GROUP_SLUG (if set and found)
+//    2. a tutor group whose slug/name contains "private tutor"
+//    3. the oldest active tutor group
+//    4. otherwise one is created: slug "private-tutors", name "Private Tutors"
+// ══════════════════════════════════════════════════════════════════════════════
+let _defaultTgCache = { at: 0, id: null };
+export async function getDefaultTutorGroup() {
+  if (_defaultTgCache.id && Date.now() - _defaultTgCache.at < 60 * 1000) {
+    const g = await TutorGroup.findById(_defaultTgCache.id).lean();
+    if (g) return g;
+  }
+  let g = null;
+  const envSlug = String(process.env.ZQ_TUTOR_GROUP_SLUG || "").toLowerCase().trim();
+  if (envSlug) g = await TutorGroup.findOne({ slug: envSlug }).lean();
+  if (!g) g = await TutorGroup.findOne({ $or: [{ slug: /private-?tutor/i }, { name: /private\s*tutor/i }] }).sort({ createdAt: 1 }).lean();
+  if (!g) g = await TutorGroup.findOne({ active: true }).sort({ createdAt: 1 }).lean();
+  if (!g) {
+    try {
+      g = (await TutorGroup.create({ slug: "private-tutors", name: "Private Tutors", active: true, tutors: [],
+        tagline: "Reply with a number to view a tutor - subjects, rates, reviews & send an enquiry." })).toObject();
+      console.log("[TUTOR BOOST] created default tutor group 'private-tutors'");
+    } catch (e) {
+      g = await TutorGroup.findOne({ slug: "private-tutors" }).lean();
+    }
+  }
+  if (g) _defaultTgCache = { at: Date.now(), id: g._id };
+  return g;
+}
+
+/** Add one tutor (SupplierProfile id) to the default group if active and missing. */
+export async function ensureTutorInDefaultGroup(tutorId) {
+  try {
+    const SupplierProfile = (await import("../models/supplierProfile.js")).default;
+    const t = await SupplierProfile.findById(tutorId, { profileType: 1, active: 1, businessName: 1 }).lean();
+    if (!t || t.profileType !== "tutor" || !t.active) return false;
+    const g = await getDefaultTutorGroup();
+    if (!g) return false;
+    if ((g.tutors || []).some(x => String(x.tutorId) === String(t._id))) return false;
+    const nextOrder = Math.max(0, ...(g.tutors || []).map(x => x.order ?? 0)) + 1;
+    const r = await TutorGroup.updateOne(
+      { _id: g._id, "tutors.tutorId": { $ne: t._id } },
+      { $push: { tutors: { tutorId: t._id, order: nextOrder } } }
+    );
+    if (r.modifiedCount) console.log(`[TUTOR BOOST] added "${t.businessName}" to tutor group "${g.slug}"`);
+    return !!r.modifiedCount;
+  } catch (e) {
+    console.warn("[TUTOR BOOST] ensureTutorInDefaultGroup:", e.message);
+    return false;
+  }
+}
+
+/** Put every active tutor into the default group (throttled: once per 10 minutes). */
+let _lastTutorSync = 0;
+export async function syncActiveTutorsToDefaultGroup({ force = false } = {}) {
+  if (!force && Date.now() - _lastTutorSync < 10 * 60 * 1000) return 0;
+  _lastTutorSync = Date.now();
+  try {
+    const SupplierProfile = (await import("../models/supplierProfile.js")).default;
+    const g = await getDefaultTutorGroup();
+    if (!g) return 0;
+    const have = new Set((g.tutors || []).map(x => String(x.tutorId)));
+    const active = await SupplierProfile.find({ profileType: "tutor", active: true }, { _id: 1 })
+      .sort({ tierRank: -1, rating: -1, createdAt: 1 }).lean();
+    const missing = active.filter(t => !have.has(String(t._id)));
+    if (!missing.length) return 0;
+    let order = Math.max(0, ...(g.tutors || []).map(x => x.order ?? 0));
+    await TutorGroup.updateOne({ _id: g._id },
+      { $push: { tutors: { $each: missing.map(t => ({ tutorId: t._id, order: ++order })) } } });
+    console.log(`[TUTOR BOOST] synced ${missing.length} active tutor(s) into "${g.slug}"`);
+    return missing.length;
+  } catch (e) {
+    console.warn("[TUTOR BOOST] sync:", e.message);
+    return 0;
+  }
+}
+
+/**
+ * Tutors to suggest next to schools: active tutors from the default group
+ * (admin order), tutors in the parent's city first.
+ * @returns {{ group, tutors: Array, total: number, link: string }}
+ */
+export async function getTutorSuggestions({ city = "", limit = 10 } = {}) {
+  await syncActiveTutorsToDefaultGroup().catch(() => {});
+  const g = await getDefaultTutorGroup().catch(() => null);
+  if (!g) return { group: null, tutors: [], total: 0, link: "" };
+  const SupplierProfile = (await import("../models/supplierProfile.js")).default;
+  const ids = (g.tutors || []).sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map(x => x.tutorId);
+  if (!ids.length) return { group: g, tutors: [], total: 0, link: buildTutorGroupDeepLink(g.slug) };
+  const rows = await SupplierProfile.find(
+    { _id: { $in: ids }, profileType: "tutor", active: true },
+    { businessName: 1, location: 1, subjects: 1, hourlyRate: 1, rateOnRequest: 1, rating: 1, reviewCount: 1, teachingModes: 1, teachingMode: 1 }
+  ).lean();
+  let ordered = ids.map(id => rows.find(r => String(r._id) === String(id))).filter(Boolean);
+  const c = String(city || "").toLowerCase().trim();
+  if (c) {
+    const isOnline = t => (t.teachingModes || []).some(m => m === "online" || m === "whatsapp") || ["online", "both"].includes(t.teachingMode);
+    const local  = ordered.filter(t => String(t.location?.city || "").toLowerCase() === c);
+    const online = ordered.filter(t => !local.includes(t) && isOnline(t));
+    const rest   = ordered.filter(t => !local.includes(t) && !online.includes(t));
+    ordered = [...local, ...online, ...rest];
+  }
+  return { group: g, tutors: ordered.slice(0, limit), total: ordered.length, link: buildTutorGroupDeepLink(g.slug) };
+}
+
+/** One numbered line for a tutor in a list. */
+export async function tutorListLine(t, n) {
+  let label = (id) => id;
+  try { ({ tutorSubjectLabel: label } = await import("./schoolPlans.js")); } catch (_) {}
+  const subj = (t.subjects || []).slice(0, 2).map(label).join(", ");
+  const rate = (!t.rateOnRequest && t.hourlyRate > 0) ? `$${t.hourlyRate}/hr` : "rate on request";
+  const stars = (t.reviewCount || 0) > 0 ? ` · ⭐ ${Number(t.rating || 0).toFixed(1)}` : "";
+  const where = t.location?.city ? ` · ${t.location.city}` : "";
+  return `*${n}.* 🧑‍🏫 ${t.businessName || "Tutor"}\n     ${[subj, rate].filter(Boolean).join(" · ")}${stars}${where}`;
+}
+
+// ── Admin alerts for group links (Live Activity + admin WhatsApp numbers) ─────
+async function _isAlertPhone(p) {
+  try { const { isAdminAlertPhone } = await import("./adminActivity.js"); return isAdminAlertPhone(p); }
+  catch (_) { return false; }
+}
+/**
+ * Raise a "view" activity for a group link open. Returns true when the legacy
+ * ZQ_ADMIN_PHONE is one of the alert numbers (so the old message is skipped -
+ * no double alerts); false when the legacy message should still go out.
+ */
+async function _adminGroupActivity(title, group, visitorPhone) {
+  try {
+    const { adminActivity } = await import("./adminActivity.js");
+    adminActivity({
+      type: "view", kind: "group_open", phone: visitorPhone,
+      title: `${title}: ${group.name}`,
+      detail: `${group.slug} · ${(group.viewCount || 0) + 1} opens`,
+      subject: `group:${group.slug}`, link: "/zq-admin/activity?type=view"
+    }).catch(() => {});
+    const legacy = String(process.env.ZQ_ADMIN_PHONE || process.env.ADMIN_WHATSAPP_PHONE || "").replace(/\D/g, "");
+    return !legacy || legacy.length < 10 || await _isAlertPhone(legacy);
+  } catch (_) { return false; }
+}
+

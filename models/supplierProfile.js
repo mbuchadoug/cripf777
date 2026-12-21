@@ -489,5 +489,41 @@ SupplierProfileSchema.pre(["findOneAndUpdate", "updateOne", "updateMany"], async
   }
 });
 
+// ─────────────────────────────────────────────────────────────────────────────
+// PRIVATE TUTORS BOOST - an activated tutor is put into the default
+// "Private Tutors" group automatically (services/groupSmartLink.js). Covers every
+// activation path: admin, EcoCash/Paynow, trials, webhooks. Non-blocking: a
+// failure here never affects the save itself.
+// ─────────────────────────────────────────────────────────────────────────────
+const _TUTOR_GROUP_FIELDS = ["active", "profileType", "subscriptionStatus", "teachingLevels"];
+function _queueTutorGroupSync(ids) {
+  const list = (Array.isArray(ids) ? ids : [ids]).filter(Boolean).map(String);
+  if (!list.length) return;
+  setImmediate(async () => {
+    try {
+      const { ensureTutorInDefaultGroup } = await import("../services/groupSmartLink.js");
+      for (const id of list.slice(0, 50)) await ensureTutorInDefaultGroup(id);
+    } catch (e) { console.warn("[TUTOR BOOST] hook:", e.message); }
+  });
+}
+SupplierProfileSchema.pre("save", function (next) {
+  this.$locals = this.$locals || {};
+  this.$locals.zqTutorCheck = this.profileType === "tutor" && this.active === true &&
+    (this.isNew || _TUTOR_GROUP_FIELDS.some(f => this.isModified(f)));
+  next();
+});
+SupplierProfileSchema.post("save", function (doc) {
+  if (doc?.$locals?.zqTutorCheck) _queueTutorGroupSync(doc._id);
+});
+SupplierProfileSchema.post(["findOneAndUpdate", "updateOne", "updateMany"], async function () {
+  try {
+    const u = this.getUpdate() || {};
+    const touched = (obj) => obj && Object.keys(obj).some(k => _TUTOR_GROUP_FIELDS.includes(k.split(".")[0]));
+    if (!(touched(u) || touched(u.$set) || touched(u.$setOnInsert))) return;
+    const rows = await this.model.find({ ...this.getQuery(), profileType: "tutor", active: true }, { _id: 1 }).limit(50).lean();
+    _queueTutorGroupSync(rows.map(r => r._id));
+  } catch (_) { /* never block the update */ }
+});
+
 export default mongoose.models.SupplierProfile ||
   mongoose.model("SupplierProfile", SupplierProfileSchema);
