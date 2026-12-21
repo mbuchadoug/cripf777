@@ -148,6 +148,18 @@ router.post("/", async (req, res) => {
       }
     }
 
+    // 6️⃣b ST EURIT WEBSITE APPLICATION (registration fee via card)
+    if (meta.type === "steurit_application" && meta.reference) {
+      try {
+        const { completeSteuritApplication } = await import("./steuritApplyRouter.js");
+        await completeSteuritApplication(meta.reference, "card");
+        console.log(`✅ St Eurit application paid via Stripe: ${meta.reference}`);
+      } catch (err) {
+        // Log but don't fail the webhook - Stripe needs a 200.
+        console.error("[steurit application webhook]", err.message);
+      }
+    }
+
     // 7️⃣ FOUNDERS 100 - first-year membership ($5,000)
     if (meta.type === "founders_membership" && meta.userId) {
       try {
