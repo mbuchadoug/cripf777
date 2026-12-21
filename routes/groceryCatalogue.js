@@ -4,6 +4,7 @@
    here on the server, so no browser can ever underpay.
    SELLING price already includes your procurement margin.
    Prices reviewed: 2026-10-15 (fuel + cost increases; min order raised to $30).
+   2026-12-21: washing powder, beef/meat, potatoes up; delivery fees up (fuel); min order $200.
    Update SELLING prices here as your sourcing cost moves - the whole system follows.
    ========================================================================== */
 
@@ -23,7 +24,7 @@ export const CATALOGUE = {
   bread:         ["Bread", "loaf", 1.30],
   chicken:       ["Chicken", "2kg", 7.50],
   drumsticks:    ["Chicken drumsticks", "2kg", 14.00],
-  beef:          ["Beef / meat", "1kg", 8.80],
+  beef:          ["Beef / meat", "1kg", 9.80],
   mince:         ["Beef mince", "1kg", 7.80],
   pork:          ["Pork", "1kg", 7.50],
   sausages:      ["Sausages / boerewors", "1kg", 6.50],
@@ -35,7 +36,7 @@ export const CATALOGUE = {
   veg:           ["Vegetables (covo/rape)", "bundle", 1.50],
   tomatoes:      ["Tomatoes", "bundle", 1.50],
   onions:        ["Onions", "bundle", 1.50],
-  potatoes:      ["Potatoes", "pocket", 6.00],
+  potatoes:      ["Potatoes", "pocket", 7.00],
   cabbage:       ["Cabbage", "head", 1.40],
   carrots:       ["Carrots", "pack", 1.70],
   butternut:     ["Butternut", "each", 1.90],
@@ -60,7 +61,7 @@ export const CATALOGUE = {
   softdrink:     ["Soft drink", "2L", 2.30],
   water:         ["Bottled water", "5L", 1.90],
   mahewu:        ["Mahewu", "pack", 1.60],
-  washing:       ["Washing powder", "2kg", 3.40],
+  washing:       ["Washing powder", "2kg", 4.00],
   dishwash:      ["Dishwashing liquid", "750ml", 2.50],
   bleach:        ["Bleach (Jik)", "750ml", 2.00],
   bathsoap:      ["Bath soap", "pack", 2.10],
@@ -161,18 +162,19 @@ export const CATALOGUE = {
 
 // Delivery zones from Harare CBD - flat fees set ABOVE real rider fuel+time.
 // Raised 2026-10-15 for higher fuel (CG125 ~$0.85 mid / ~$2 outer round-trip + rider pay).
+// Raised again 2026-12-21 (fuel costs up): $4→$5, $6→$8, $10→$12.
 export const ZONES = {
-  cbd:     { label: "CBD / Avenues / inner (≤5km)", fee: 4 },
-  mid:     { label: "Mid suburbs (Borrowdale, Waterfalls, Mbare, Highfield…)", fee: 6 },
-  outer:   { label: "Outer / Chitungwiza / Norton edge (12–25km)", fee: 10 },
+  cbd:     { label: "CBD / Avenues / inner (≤5km)", fee: 5 },
+  mid:     { label: "Mid suburbs (Borrowdale, Waterfalls, Mbare, Highfield…)", fee: 8 },
+  outer:   { label: "Outer / Chitungwiza / Norton edge (12–25km)", fee: 12 },
   // Collection / pickup: customer collects from the ZimQuote point, no delivery fee.
   collect: { label: "Collection / pickup (no delivery fee)", fee: 0 }
 };
 
-// Minimum order: $40 of goods (set 2026-11-28) - for delivery AND collection.
+// Minimum order: $200 of goods (set 2026-12-21; was $40) - for delivery AND collection.
 // Deliveries are Harare only; delivery fee by zone (ZONES above) is added on top.
-export const MIN_GOODS = 40;      // delivery minimum (rider economics)
-export const MIN_COLLECT = 40;    // collection minimum (arranged with the customer)
+export const MIN_GOODS = 200;     // delivery minimum (rider economics)
+export const MIN_COLLECT = 200;   // collection minimum (arranged with the customer)
 export const SERVICE_MIN = 3;
 export const SERVICE_PCT = 0.05;
 
