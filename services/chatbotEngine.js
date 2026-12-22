@@ -3691,6 +3691,15 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
         })
       })) return;
     } catch (err) { console.error("[SCHOOL APP INTERCEPT]", err.message); }
+    // ── ZIMQUOTE ASSURED (services/assuredDesk.js) - ⚡ Book a Service:
+    // pay-first biker / delivery, plumber, electrician, groceries for family.
+    // Owns zqa_* taps, "Request a Biker", typed answers while a booking is
+    // open, admin price / assign replies, and "PAY" for a priced booking.
+    // Returns false for everything else.
+    try {
+      const { handleAssuredMessage } = await import("./assuredDesk.js");
+      if (await handleAssuredMessage({ from, action })) return;
+    } catch (err) { console.error("[ASSURED INTERCEPT]", err.message); }
   }
 
   const text = typeof action === "string" ? action.trim() : "";

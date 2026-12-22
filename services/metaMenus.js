@@ -252,14 +252,13 @@ export async function sendMainMenu(to) {
     }
     // Trial supplier (no invoicing tools yet) → keep marketplace-first menu.
     return sendList(to, MENU_MSG, [
+      { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Plumber · Electrician · Groceries" },
       { id: "sup_request_sellers", title: "📝 Request a Quote" },
       { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
       { id: "grc_home",            title: "🛒 Buy Groceries" },
-      { id: "biker_request_rider", title: "🏍️ Request a Biker" },
-      { id: "my_orders",           title: "📋 My Orders" },
       { id: "find_school",         title: "🎓 Schools & Tutors" },
-      { id: "my_supplier_account", title: "🏪 My Store" },
-      { id: "mail_menu",           title: "📧 Business Email" }
+      { id: "my_orders",           title: "📋 My Orders" },
+      { id: "my_supplier_account", title: "🏪 My Store" }
     ]);
   }
 
@@ -267,14 +266,13 @@ export async function sendMainMenu(to) {
   if (supplier && !supplier.active) {
     return sendList(to, MENU_MSG + "\n\n⚠️ Your listing is currently inactive - activate it to appear in search and receive customer enquiries.", [
       ...(hasStaffRole && isRealBiz ? [{ id: "biz_tools_menu", title: "📊 Business Tools" }] : []),
+      { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Plumber · Electrician · Groceries" },
       { id: "sup_request_sellers", title: "📝 Request a Quote" },
       { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
       { id: "grc_home",            title: "🛒 Buy Groceries" },
-      { id: "biker_request_rider", title: "🏍️ Request a Biker" },
-      { id: "my_orders",           title: "📋 My Orders" },
       { id: "find_school",         title: "🎓 Schools & Tutors" },
+      { id: "my_orders",           title: "📋 My Orders" },
       { id: "my_supplier_account", title: "🏪 My Store" },
-      { id: "mail_menu",           title: "📧 Business Email" },
       { id: "sup_upgrade_plan",    title: "💳 Activate Listing" }
     ]);
   }
@@ -290,13 +288,12 @@ export async function sendMainMenu(to) {
   // ── Case 5: Brand new user - no biz, no supplier, no role ─────────────────
   return sendList(to, MENU_MSG, [
     { id: "register_supplier",   title: "🏪 List My Business" },
+    { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Plumber · Electrician · Groceries" },
     { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
     { id: "grc_home",            title: "🛒 Buy Groceries" },
     { id: "sup_request_sellers", title: "📝 Request a Quote" },
-    { id: "biker_request_rider", title: "🏍️ Request a Biker" },
-    { id: "my_orders",           title: "📋 My Orders" },
     { id: "find_school",         title: "🎓 Schools & Tutors" },
-    { id: "mail_menu",           title: "📧 Business Email" }
+    { id: "my_orders",           title: "📋 My Orders" }
   ]);
 }
 
@@ -382,21 +379,16 @@ export async function sendBusinessHomeMenu(to, biz, { isOwner = false } = {}) {
 
   let filtered = await filterMenuByRole({ from: to, biz, items });
 
-  // ── Always show "Request a Biker" just above Marketplace (both user types) ──
+  // ── Always show "⚡ Book a Service" (ZimQuote Assured: biker, plumber,
+  //    electrician, groceries for family - services/assuredDesk.js) above Marketplace ──
   // Injected AFTER role filtering so it is never dropped, regardless of role.
-  if (!filtered.some(i => i.id === "biker_request_rider")) {
+  if (!filtered.some(i => i.id === "zqa_home")) {
     const _mpIdx = filtered.findIndex(i => i.id === "marketplace_menu");
-    const _riderRow = { id: "biker_request_rider", title: "🏍️ Request a Biker" };
+    const _riderRow = { id: "zqa_home", title: "⚡ Book a Service", description: "Biker · Plumber · Electrician · Groceries" };
     if (_mpIdx >= 0) filtered.splice(_mpIdx, 0, _riderRow);
     else filtered.push(_riderRow);
   }
-  // ── Always show "Business Email" (ZimQuote Mail) just above Marketplace ──
-  if (!filtered.some(i => i.id === "mail_menu")) {
-    const _mpIdx2 = filtered.findIndex(i => i.id === "marketplace_menu");
-    const _mailRow = { id: "mail_menu", title: "📧 Business Email" };
-    if (_mpIdx2 >= 0) filtered.splice(_mpIdx2, 0, _mailRow);
-    else filtered.push(_mailRow);
-  }
+  // (Business Email is no longer on the home menu - it stays in My Store → 📧 Business Email.)
 
   // WhatsApp interactive lists are capped at 10 rows. Same fold pattern as
   // Business Tools: collapse Branches + Users into one row when we overflow.
@@ -408,12 +400,12 @@ export async function sendBusinessHomeMenu(to, biz, { isOwner = false } = {}) {
       filtered.splice(bIdx, 0, { id: "branches_users_menu", title: "🏬 Branches & Users" });
     }
   }
-  // Hard safety: never send more than 10 rows, but always keep Request a Biker, Business Email + Marketplace.
+  // Hard safety: never send more than 10 rows, but always keep Book a Service + Marketplace.
   if (filtered.length > 10) {
     const mp = filtered.find(i => i.id === "marketplace_menu");
-    const rr = filtered.find(i => i.id === "biker_request_rider");
+    const rr = filtered.find(i => i.id === "zqa_home");
     const ml = filtered.find(i => i.id === "mail_menu");
-    filtered = filtered.filter(i => i.id !== "marketplace_menu" && i.id !== "biker_request_rider" && i.id !== "mail_menu").slice(0, 7);
+    filtered = filtered.filter(i => i.id !== "marketplace_menu" && i.id !== "zqa_home" && i.id !== "mail_menu").slice(0, 7);
     if (rr) filtered.push(rr);
     if (ml) filtered.push(ml);
     if (mp) filtered.push(mp);
@@ -430,7 +422,7 @@ export async function sendMarketplaceMenu(to, biz, { isOwner = false } = {}) {
   const items = [
     { id: "sup_request_sellers", title: "📝 Request a Quote" },
     { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
-    { id: "biker_request_rider", title: "🏍️ Request a Biker" },
+    { id: "zqa_home", title: "⚡ Book a Service", description: "Biker · Plumber · Electrician · Groceries" },
     { id: "grc_home",            title: "🛒 Groceries", description: "Hampers & cart · Harare delivery · EcoCash or card" },
     { id: "my_orders",           title: "📋 My Orders" },
     { id: "find_school",         title: "🎓 Schools & Tutors" },

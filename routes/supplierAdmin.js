@@ -65,6 +65,7 @@ import { registerQuoteDeskAdminRoutes } from "./quoteDeskAdmin.js";
 import { registerAdminActivityRoutes } from "./adminActivityAdmin.js";
 import { registerReviewsAdminRoutes } from "./reviewsAdmin.js";
 import { registerSchoolApplicationsAdminRoutes } from "./schoolApplicationsAdmin.js";
+import { registerAssuredAdminRoutes } from "./assuredAdmin.js";
 import {
   TUTOR_SUBJECTS, TUTOR_LEVELS, TUTOR_MODES, SCHOOL_CITIES, SCHOOL_ANNUAL_PRICE
 } from "../services/schoolPlans.js";
@@ -4585,6 +4586,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
   const nav = [
     { href: "/zq-admin",                 label: "📊 Dashboard",          active: isDashboard },
     { href: "/zq-admin/quote-desk",      label: "📝 Quote Desk",         active: isQuoteDesk },
+    { href: "/zq-admin/jobs",            label: "✅ Jobs Desk",          active: t === "Jobs Desk" || t === "New Job" || t === "Partner Payouts" || t.startsWith("Job:") },
     // ── Suppliers ─────────────────────────────────────────────────────────────
     { divider: "SUPPLIERS" },
     { href: "/zq-admin/suppliers",       label: "🏪 Suppliers",           active: isSuppliers },
@@ -17500,5 +17502,7 @@ registerQuoteDeskAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge,
 registerAdminActivityRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 registerReviewsAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 registerSchoolApplicationsAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
+// ── ZimQuote Assured jobs desk (routes/assuredAdmin.js) ──────────────────────
+registerAssuredAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 
 export default router;
