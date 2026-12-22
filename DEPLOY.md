@@ -15,6 +15,14 @@ The customer only ever deals with ZimQuote.
 | `services/chatbotEngine.js` | changed (+9 lines) | One hook, next to the school-applications hook |
 | `services/metaMenus.js` | changed | "⚡ Book a Service" replaces "🏍️ Request a Biker" and sits near the top; "📧 Business Email" removed from the main menus (still in My Store); Schools & Tutors now above My Orders |
 | `routes/supplierAdmin.js` | changed (+4 lines) | Import, sidebar link "✅ Jobs Desk", route registration |
+| `routes/meta_webhook.js` | changed (+2 hooks) | Photos / documents for an open booking go to that booking (see note below) |
+
+> **`meta_webhook.js` note:** I built this from the most recent copy I have, from **5 December** (the one with ZimQuote Mail attachments). If you've changed `meta_webhook.js` on the server since then, **don't overwrite it**. Either send me your current file, or add the 3 small pieces yourself; each is marked "ZimQuote Assured":
+> 1. the `tryAssuredMedia()` helper (just above `downloadMetaMediaAsText`)
+> 2. one line after the Mail line in the **image** section
+> 3. one line after the Mail line in the **document** section
+>
+> Without the hook, everything else still works; customers just aren't asked for photos (text replies still go through).
 
 Then run:
 ```
@@ -40,9 +48,25 @@ After paying they get a receipt. When you assign someone they get "Your rider is
 
 The old "Request a Biker" buttons, rider-group links and typed words ("delivery", "need a biker", "courier") all open the new pay-first flow. Registered riders typing "rider" still get their Rider Menu.
 
+## Photos, documents and chatting
+
+- **After a request**, the customer is asked: "📷 Have a photo or document? (optional) Send up to 4 now… No photos? No problem." Skipping means doing nothing.
+- **Each photo or document** is saved privately on the server and attached to the booking:
+  - Admins who've chatted in the last 24h get the photo on WhatsApp.
+  - Everyone gets one summary: "📎 ZQA-7K3F · customer sent 3 files" with [💬 Reply] [💲 Set Price] [📄 Open Job].
+  - The customer gets one "📷 Got 3 files" reply per batch, not one per photo.
+- **Accepted:** JPG, PNG, WEBP, PDF, Word, Excel and text files, up to 16 MB each and 10 per booking. Videos are politely refused.
+- **Asking the customer something:** tap **💬 Ask Customer / Reply** on WhatsApp (or use the box on the job's web page) and type, e.g. "Please send a photo of the geyser". The customer just replies with text, photos or documents, and it comes back to you with [💬 Reply] [💲 Set Price].
+- **Paying:** after you send the price, the customer taps Pay, or simply replies **ok** / **yes** / **pay** to get the Pay buttons. If they ask "can you do 20?", that comes to you; tap **💲 Change Price**.
+- **Leaving the conversation:** typing **menu** (or tapping any other button) ends it. Typing **cancel** shows the booking with its buttons.
+- **On the web:** every job page has a **💬 Messages & files** panel with photos inline, documents as links and a send box. The desk list shows 📎 for files and 💬 when the customer replied.
+- **Optional `.env`:**
+  - `ZQ_ASSURED_MAX_FILES=10` changes the per-booking limit.
+  - `ZQ_ASSURED_FILES_DIR=/var/www/cripf777/private/assured` (the default) is where files are stored. They're never public.
+
 ## How you (admin) run it on WhatsApp
 
-1. **New request alert** has the buttons [💲 Set Price] [❌ Can't Do] [📋 All Jobs]. Tap Set Price, then tap a price, or type `6` or `45 includes parts`. For a route you've priced before, it shows "Last time: $5".
+1. **New request alert** has the buttons [💲 Set Price] [💬 Ask Customer] [❌ Can't Do]. Tap Set Price, then tap a price, or type `6` or `45 includes parts`. For a route you've priced before, it shows "Last time: $5".
 2. **PAID alert** has [👷 Assign Partner]. Pick a ZimQuote rider or plumber or a partner you've used before, then tap their pay (70% / 80% / Skip). Or type `Tafara 0772123456 4.5` (name, number, pay).
 3. The partner gets the job with the customer's number and **their pay only**, never your price, plus a [✅ Job Done] button. They can also reply `done ZQA-7K3F`.
 
@@ -89,7 +113,7 @@ ZQ_ASSURED_RETURN_URL=https://zimqoute.co.zw/      # page after a card payment
 
 ## Tested before delivery
 
-- **82 automated checks, all passed.** Covered:
+- **82 + 42 automated checks, all passed** (the 42 cover photos, documents and chat). Covered:
   - delivery, plumber and diaspora-groceries flows
   - admin pricing by button and by typed command
   - template fallback

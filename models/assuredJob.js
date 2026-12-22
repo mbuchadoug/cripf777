@@ -19,6 +19,29 @@ const HistorySchema = new mongoose.Schema({
   note:  { type: String, default: "" }
 }, { _id: false });
 
+// Photos / documents the customer sent (files are kept privately on the server,
+// shown on /zq-admin/jobs/:id and forwarded to admins on WhatsApp)
+const MediaSchema = new mongoose.Schema({
+  name:     { type: String, default: "" },    // stored file name (private/assured/<name>)
+  mime:     { type: String, default: "" },
+  size:     { type: Number, default: 0 },
+  image:    { type: Boolean, default: false },
+  original: { type: String, default: "" },    // customer's file name
+  caption:  { type: String, default: "" },
+  from:     { type: String, default: "customer" },
+  at:       { type: Date, default: Date.now }
+}, { _id: false });
+
+// Conversation between ZimQuote and the customer about this job
+const MessageSchema = new mongoose.Schema({
+  at:    { type: Date, default: Date.now },
+  from:  { type: String, default: "customer" },   // customer | admin
+  by:    { type: String, default: "" },
+  text:  { type: String, default: "" },
+  file:  { type: String, default: "" },           // media name, when it carried a file
+  image: { type: Boolean, default: false }
+}, { _id: false });
+
 const AssuredJobSchema = new mongoose.Schema({
   ref:    { type: String, unique: true },                       // ZQA-7K3F
   kind:   { type: String, enum: ["delivery", "plumbing", "electrical", "family"], index: true },
@@ -97,6 +120,9 @@ const AssuredJobSchema = new mongoose.Schema({
   // Reminder flags (sweeper)
   remindedUnpriced:  { type: Boolean, default: false },
   remindedUnassigned:{ type: Boolean, default: false },
+
+  media:     { type: [MediaSchema], default: [] },
+  messages:  { type: [MessageSchema], default: [] },
 
   adminNote: { type: String, default: "" },
   history:   { type: [HistorySchema], default: [] }

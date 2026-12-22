@@ -155,6 +155,26 @@ async function tryMailAttachment({ from, mediaId, filename, mime, caption }) {
   return true;
 }
 
+// ZimQuote Assured (⚡ Book a Service): photos / documents a customer sends for an
+// open booking (e.g. the leak for a plumber quote) go to that booking and the
+// admins. Returns true when the booking took the file.
+import("../services/assuredDesk.js").then(m => m.enableAssuredMedia?.()).catch(() => {});
+async function tryAssuredMedia({ from, mediaId, filename, mime, caption }) {
+  let assured;
+  try {
+    assured = await import("../services/assuredDesk.js");
+    if (!(await assured.assuredAwaitingMedia(from))) return false;
+  } catch (_) { return false; }
+  try {
+    const { buffer, mime: realMime } = await downloadMetaMediaBytes(mediaId);
+    return await assured.handleAssuredMedia({ from, data: buffer, mime: mime || realMime || "", filename, caption });
+  } catch (err) {
+    console.error("[ASSURED MEDIA]", err.message);
+    await sendText(from, "❌ We couldn't receive that file. Please send it again.");
+    return true;
+  }
+}
+
 async function downloadMetaMediaAsText(mediaUrl) {
   const token = process.env.META_ACCESS_TOKEN;
 
@@ -241,6 +261,8 @@ console.log("Full msg:", JSON.stringify(msg, null, 2));
       // ── Case 0: ZimQuote Mail - photo attached to an email reply ───────────
       const _ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
       if (await tryMailAttachment({ from, mediaId, filename: `photo-${new Date().toISOString().slice(0, 10)}-${String(Date.now()).slice(-4)}.${_ext}`, mime, caption })) return;
+      // ── Case 0b: ZimQuote Assured - photo for an open booking (plumber, biker, groceries…)
+      if (await tryAssuredMedia({ from, mediaId, filename: `photo.${_ext}`, mime, caption })) return;
 
       // ── Case 1: Logo upload (existing flow, unchanged) ─────────────────────
       const biz = await getBizForPhone(from);
@@ -401,6 +423,8 @@ if (msg.type === "document") {
 
   // ZimQuote Mail: PDF / Word / Excel / any file attached to an email reply
   if (mediaId && await tryMailAttachment({ from, mediaId, filename: msg.document?.filename || "document", mime: mimeType, caption: (msg.document?.caption || "").trim() })) return;
+  // ZimQuote Assured: document for an open booking (quote, list, plan…)
+  if (mediaId && await tryAssuredMedia({ from, mediaId, filename: msg.document?.filename || "document", mime: mimeType, caption: (msg.document?.caption || "").trim() })) return;
 
   // Only handle PDFs - everything else ignored silently
   if (mimeType !== "application/pdf") {

@@ -20,6 +20,15 @@
 // PARTNER  gets the job (customer contact + their pay), taps [✅ Job Done]
 //          or replies "done ZQA-7K3F".
 //
+// PHOTOS / DOCUMENTS + CHAT
+//   After a request the customer may send up to 4 photos / documents (optional -
+//   doing nothing = skip). Files are saved privately, forwarded to admins on
+//   WhatsApp and shown on the web desk. Admin taps [💬 Reply] (or the web form)
+//   to ask a question; the customer just replies (text, photos or documents).
+//   When the price is sent the customer can tap Pay, or simply reply "ok" / "yes".
+//   Photos need routes/meta_webhook.js to call handleAssuredMedia() (see
+//   tryAssuredMedia there); without that hook the photo prompt is not shown.
+//
 // Delivery outside the 24h window uses the approved utility template
 // zq_ride_update ({{1}} reference, {{2}} one-line update) - customers reply PAY,
 // admins reply "price …". Override with ZQ_ASSURED_TEMPLATE.
@@ -40,6 +49,9 @@
 // ═════════════════════════════════════════════════════════════════════════════
 import mongoose from "mongoose";
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import AssuredJob from "../models/assuredJob.js";
 import { sendText, sendButtons, sendList } from "./metaSender.js";
 
@@ -70,6 +82,30 @@ const TPL = () => process.env.ZQ_ASSURED_TEMPLATE || "zq_ride_update";
 export const deliveryEnabled = () => process.env.ZQ_ASSURED_DELIVERY !== "0";
 export const cardEnabled = () => !!process.env.STRIPE_SECRET_KEY && process.env.ZQ_ASSURED_CARD !== "0";
 const SITE = () => String(process.env.SITE_URL || "").replace(/\/$/, "");
+
+// ── Photos / documents ───────────────────────────────────────────────────────
+// Turned on by routes/meta_webhook.js when it has the tryAssuredMedia hook (so the
+// photo prompt is never shown on a server that can't receive the files).
+export const MEDIA = { enabled: process.env.ZQ_ASSURED_MEDIA === "1" };
+export function enableAssuredMedia() { if (process.env.ZQ_ASSURED_MEDIA !== "0") MEDIA.enabled = true; return MEDIA.enabled; }
+const ASK_FILES = 4;                                                   // what we ask for
+const MAX_FILES = Math.max(1, Math.min(20, Number(process.env.ZQ_ASSURED_MAX_FILES) || 10));   // hard cap per job
+const MAX_BYTES = 16 * 1024 * 1024;
+const MIME_EXT = {
+  "image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png", "image/webp": "webp",
+  "application/pdf": "pdf", "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "text/plain": "txt"
+};
+export const FILES_DIR = process.env.ZQ_ASSURED_FILES_DIR ||
+  path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "private", "assured");
+/** Absolute path of a stored file, or null for an unsafe name. */
+export function filePath(name) {
+  return /^[a-z0-9][a-z0-9._-]{3,120}$/i.test(String(name || "")) ? path.join(FILES_DIR, name) : null;
+}
+const BURST_MS = () => Number(process.env.ZQ_ASSURED_BURST_MS) || 4000;
 
 // ── Small helpers ────────────────────────────────────────────────────────────
 const cut = (s, n) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
@@ -168,6 +204,28 @@ async function _notify(to, { text, buttons = null, ref = "", line = "" }) {
     console.warn(`[ASSURED] template ${TPL()} → ${p}: ${e?.response?.data?.error?.message || e.message}`);
   }
   return (await _say(p, text)) ? "text" : "failed";
+}
+
+// ── Forward a file to WhatsApp (upload to Meta once, send by media id) ───────
+const _graph = () => `https://graph.facebook.com/v24.0/${process.env.PHONE_NUMBER_ID || process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID}`;
+const _token = () => process.env.META_ACCESS_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN;
+async function _metaUpload(buffer, mime, filename) {
+  const { default: axios } = await import("axios");
+  const { default: FormData } = await import("form-data");
+  const fd = new FormData();
+  fd.append("messaging_product", "whatsapp");
+  fd.append("type", mime);
+  fd.append("file", buffer, { filename, contentType: mime });
+  const r = await axios.post(`${_graph()}/media`, fd, { headers: { Authorization: `Bearer ${_token()}`, ...fd.getHeaders() }, maxBodyLength: 60 * 1024 * 1024 });
+  return r.data?.id || null;
+}
+async function _sendMediaId(to, { image, id, caption = "", filename = "file" }) {
+  const { default: axios } = await import("axios");
+  const body = image
+    ? { type: "image", image: { id, caption: cut(caption, 900) } }
+    : { type: "document", document: { id, filename: cut(filename, 100), caption: cut(caption, 900) } };
+  await axios.post(`${_graph()}/messages`, { messaging_product: "whatsapp", to, ...body },
+    { headers: { Authorization: `Bearer ${_token()}`, "Content-Type": "application/json" } });
 }
 
 // ── Admin numbers ────────────────────────────────────────────────────────────
@@ -325,9 +383,9 @@ ${jobLines(j)}
 
 👤 Customer: ${local(j.customerPhone)}${isZw(j.customerPhone) ? "" : " 🌍 (abroad - card)"}${last ? `\n💡 Last time this route: ${money(last)}` : ""}
 
-Tap *Set Price*, or reply *price ${short} 6*`;
+Tap *Set Price* (or reply *price ${short} 6*). Need more info or photos? Tap *Ask Customer*.`;
   await _toAdmins(text,
-    [B(`zqa_ap_${j._id}`, "💲 Set Price"), B(`zqa_ax_${j._id}`, "❌ Can't Do"), B("zqa_jobs", "📋 All Jobs")],
+    [B(`zqa_ap_${j._id}`, "💲 Set Price"), B(`zqa_am_${j._id}`, "💬 Ask Customer"), B(`zqa_ax_${j._id}`, "❌ Can't Do")],
     j.ref, `${reminder ? "Still waiting for a price" : "New request"}: ${k.short} - ${jobOneLine(j)}. Customer ${local(j.customerPhone)}. Reply: price ${short} 6`);
 }
 
@@ -349,6 +407,7 @@ export async function applyPrice(id, amount, { note = "", by = "admin" } = {}) {
   const fresh = await AssuredJob.findById(job._id);
   const via = await sendQuote(fresh);
   await AssuredJob.updateOne({ _id: job._id }, { $set: { quoteSentVia: via } });
+  await _set(fresh.customerPhone, "zqa", { s: "chat", id: String(fresh._id), ttl: 6 * 60 });
   return { job: fresh, via };
 }
 
@@ -374,7 +433,8 @@ ${jobLines(j)}
 
 *Total: ${money(j.price)}*${j.priceNote ? `\n_${j.priceNote}_` : ""}
 
-✅ Pay now and ${after}. Full refund if we can't do it.`;
+✅ Pay now and ${after}. Full refund if we can't do it.
+💬 Questions? Just reply to this message.`;
 }
 /** Send (or re-send) the price card to the customer. */
 export async function sendQuote(j) {
@@ -905,14 +965,31 @@ async function _submit(from, st, fields) {
     await _set(from, "zqa", null);
     return _ask(from, `❌ ${e.message}. Let's try again.`, [B(`zqa_new_${st.k}`, "🔁 Start Again"), B("main_menu_back", "🏠 Main Menu")]);
   }
-  await _set(from, "zqa", null);
+  // Stay open for 30 min: photos / documents / extra notes go straight to this job.
+  await _set(from, "zqa", { s: "chat", id: String(job._id), ttl: 30 });
+  const extra = MEDIA.enabled
+    ? `📷 *Have a photo or document?* (optional)
+Send up to ${ASK_FILES} now - e.g. ${_photoHint(job.kind)}. It helps us give you the right price.
+
+No photos? No problem - you'll get your price here in a few minutes.`
+    : `Anything to add? Just type it here.
+
+You'll get your price here in a few minutes.`;
   return _ask(from,
 `✅ *Request received* · ${job.ref}
 
 ${jobLines(job)}
 
-We're working out your price - you'll get it right here in a few minutes. You only pay once you're happy with it.`,
+${extra}
+_You only pay once you're happy with the price._`,
     [B("zqa_mine", "📋 My Bookings"), B(`zqa_cx_${job._id}`, "❌ Cancel Request"), B("main_menu_back", "🏠 Main Menu")]);
+}
+
+function _photoHint(kind) {
+  return kind === "delivery" ? "the parcel or the address"
+    : kind === "family" ? "a photo of your list"
+    : kind === "electrical" ? "the fault, plug or DB board"
+    : "the leak, pipe or geyser";
 }
 
 export async function showMine(from) {
@@ -926,19 +1003,20 @@ export async function showMine(from) {
   return _pick(from, "📋 *My Bookings*\nTap one to see it, pay or track it.", rows);
 }
 
-export async function showJob(from, id) {
+export async function showJob(from, id, { noChat = false } = {}) {
   const j = await _job(id);
   if (!j || (intl(j.customerPhone) !== intl(from) && !(await isAdmin(from)))) return showMine(from);
   const head = `${KINDS[j.kind].icon} *${j.ref}* · ${STATUS[j.status]?.customer || j.status}\n\n${jobLines(j)}`;
   switch (j.status) {
     case "new":
       return _ask(from, `${head}\n\n⏳ We're working out your price - you'll get it here shortly.`,
-        [B(`zqa_cx_${j._id}`, "❌ Cancel Request"), B("zqa_mine", "📋 My Bookings")]);
+        [B(`zqa_msg_${j._id}`, MEDIA.enabled ? "💬 Add Info / Photos" : "💬 Add Info"), B(`zqa_cx_${j._id}`, "❌ Cancel Request"), B("zqa_mine", "📋 My Bookings")]);
     case "priced":
       if (j.payment?.status === "pending") {
         return _ask(from, `${head}\n\n*Total: ${money(j.price)}*\n⏳ Waiting for your payment to go through.`,
           [B(`zqa_chk_${j._id}`, "🔄 Check Payment"), B(`zqa_ecox_${j._id}`, "🔁 Pay Again"), cardEnabled() && B(`zqa_card_${j._id}`, "💳 Pay by Card")]);
       }
+      if (!noChat && intl(j.customerPhone) === intl(from)) await _set(from, "zqa", { s: "chat", id: String(j._id), ttl: 6 * 60 });
       return _ask(from, _quoteText(j), _payButtons(j));
     case "paid":
       return _ask(from, `${head}\n\n✅ Paid ${money(j.price)}. We're assigning your ${KINDS[j.kind].who} now.${j.refundRequested ? "\n💸 Refund requested - our team is on it." : ""}`,
@@ -983,11 +1061,144 @@ async function _customerCancel(from, id, confirmed = false) {
 async function _problem(from, id, text) {
   const j = await _job(id);
   if (!j) return false;
-  await AssuredJob.updateOne({ _id: j._id }, { $set: { problem: cut(oneLine(text), 600) }, ..._hist("customer", "problem", text) });
-  await _set(from, "zqa", null);
+  await AssuredJob.updateOne({ _id: j._id }, {
+    $set: { problem: cut(oneLine(text), 600) },
+    $push: { history: { at: new Date(), by: "customer", event: "problem", note: cut(String(text), 300) },
+             messages: { at: new Date(), from: "customer", text: cut(String(text), 1500) } }
+  });
+  await _set(from, "zqa", { s: "chat", id: String(j._id), ttl: 60 });
   await _toAdmins(`⚠️ *Problem reported* · ${j.ref}\n"${cut(oneLine(text), 600)}"\n\n${jobOneLine(j)}\n👤 Customer: ${local(j.customerPhone)} · wa.me/${j.customerPhone}${j.partner?.name ? `\n👷 ${j.partner.name} ${local(j.partner.phone)}` : ""}`,
-    [B(`zqa_av_${j._id}`, "📄 Open Job")], j.ref, `Problem reported on ${j.ref}: ${oneLine(text)}. Call ${local(j.customerPhone)}`);
+    [B(`zqa_am_${j._id}`, "💬 Reply"), B(`zqa_av_${j._id}`, "📄 Open Job")], j.ref, `Problem reported on ${j.ref}: ${oneLine(text)}. Call ${local(j.customerPhone)}`);
   return _ask(from, `🙏 Thanks - our team has your message and will call you shortly about *${j.ref}*.`, [B(`zqa_v_${j._id}`, "📄 My Booking"), B("main_menu_back", "🏠 Main Menu")]);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// CHAT + PHOTOS / DOCUMENTS
+// ═════════════════════════════════════════════════════════════════════════════
+function _adminChatButtons(j) {
+  return ["new", "priced"].includes(j.status)
+    ? [B(`zqa_am_${j._id}`, "💬 Reply"), B(`zqa_ap_${j._id}`, j.status === "new" ? "💲 Set Price" : "💲 Change Price"), B(`zqa_av_${j._id}`, "📄 Open Job")]
+    : [B(`zqa_am_${j._id}`, "💬 Reply"), B(`zqa_av_${j._id}`, "📄 Open Job")];
+}
+const ACCEPT_RE = /^(pay|pay now|yes|yeah|yep|ok|okay|ok pay|accept|i accept|accepted|agreed|go ahead|proceed|sure|fine|deal)[.!]*$/i;
+
+/** Customer typed while a job conversation is open. */
+async function _chatText(from, st, raw) {
+  const j = await _job(st.id);
+  if (!j || !OPEN.includes(j.status)) { await _set(from, "zqa", null); return false; }
+  if (j.status === "priced" && j.payment?.status !== "pending" && ACCEPT_RE.test(raw)) { await showJob(from, j._id); return true; }
+  const text = cut(String(raw).trim(), 1500);
+  await AssuredJob.updateOne({ _id: j._id }, { $push: { messages: { at: new Date(), from: "customer", text } } });
+  await _set(from, "zqa", { s: "chat", id: String(j._id), ttl: Math.max(60, st.ttl || 60) });
+  const short = j.ref.replace(/^ZQA-/, "");
+  await _toAdmins(`💬 *${j.ref}* · customer says:\n"${cut(oneLine(text), 700)}"\n\n${jobOneLine(j)}\n👤 ${local(j.customerPhone)}`,
+    _adminChatButtons(j), j.ref, `Customer message on ${j.ref}: ${oneLine(text)}. Open the Jobs Desk or reply: job ${short}`);
+  await _say(from, `✅ Sent to ZimQuote about *${j.ref}*. We'll reply here.\n_Type *menu* for the main menu._`);
+  return true;
+}
+
+/** ZimQuote → customer (WhatsApp "💬 Reply" or the web desk). Customer replies come back to the admins. */
+export async function sendCustomerMessage(id, text, { by = "admin" } = {}) {
+  const j = await _job(id);
+  if (!j) throw new Error("Request not found");
+  const txt = String(text || "").trim().slice(0, 1500);
+  if (!txt) throw new Error("Type a message");
+  await AssuredJob.updateOne({ _id: j._id }, {
+    $push: { messages: { at: new Date(), from: "admin", by, text: txt },
+             history: { $each: [{ at: new Date(), by, event: "message", note: cut(txt, 300) }], $slice: -80 } }
+  });
+  if (OPEN.includes(j.status)) await _set(j.customerPhone, "zqa", { s: "chat", id: String(j._id), ttl: 24 * 60 });
+  return _notify(j.customerPhone, {
+    text: `💬 *ZimQuote* · ${j.ref}\n\n${txt}\n\n_Just reply here - type your answer${MEDIA.enabled ? " or send photos / documents" : ""}._`,
+    buttons: j.status === "priced" && j.payment?.status !== "paid" ? _payButtons(j) : null,
+    ref: j.ref, line: `Message from ZimQuote: ${txt} - just reply here.`
+  });
+}
+
+/** Is this customer's next photo / document for one of our jobs? Returns the job id or null. */
+export async function assuredAwaitingMedia(from) {
+  const st = (await _getTd(from)).zqa;
+  if (st && st.id && ["chat", "problem"].includes(st.s) && _fresh(st, st.ttl || 60)) return st.id;
+  return null;
+}
+
+const _bursts = new Map();
+function _burst(from, job, { full = false } = {}) {
+  const key = String(job._id);
+  const b = _bursts.get(key) || { n: 0, full: false, timer: null };
+  if (!full) b.n++;
+  b.full = b.full || full;
+  _bursts.set(key, b);
+  if (b.timer) clearTimeout(b.timer);
+  b.timer = setTimeout(async () => {
+    _bursts.delete(key);
+    try {
+      const j = await AssuredJob.findById(job._id).lean();
+      if (!j) return;
+      const n = b.n;
+      if (n) {
+        await _say(from, `📷 Got ${n} ${n === 1 ? "file" : "files"} for *${j.ref}* - thank you!${j.status === "new" ? "\nWe'll use " + (n === 1 ? "it" : "them") + " to price your request - you'll get your price here shortly." : "\nOur team has " + (n === 1 ? "it" : "them") + "."}${b.full ? `\n\n⚠️ That's the most we can take (${MAX_FILES}).` : ""}`);
+        const short = j.ref.replace(/^ZQA-/, "");
+        await _toAdmins(`📎 *${j.ref}* · customer sent ${n} ${n === 1 ? "file" : "files"} (${(j.media || []).length} in total)\n${jobOneLine(j)}${SITE() ? `\n🌐 ${SITE()}/zq-admin/jobs/${j._id}` : ""}`,
+          _adminChatButtons(j), j.ref, `Customer sent ${n} photo/document(s) for ${j.ref}. See the Jobs Desk, or reply: job ${short}`);
+      } else if (b.full) {
+        await _say(from, `⚠️ You've sent the most files we can take for *${j.ref}* (${MAX_FILES}). Type a message if there's anything else.`);
+      }
+    } catch (e) { console.warn("[ASSURED] burst:", e.message); }
+  }, BURST_MS());
+}
+
+async function _forwardFile(job, entry, data) {
+  let mid = null;
+  for (const a of await adminPhones()) {
+    if (!(await inWindow(a))) continue;               // outside 24h: the summary template covers it
+    try {
+      if (!mid) mid = await _metaUpload(data, entry.mime, entry.original || entry.name);
+      if (!mid) return;
+      await _sendMediaId(a, { image: entry.image, id: mid, filename: entry.original || entry.name,
+        caption: `${entry.image ? "📷" : "📄"} ${job.ref} · ${local(job.customerPhone)}${entry.caption ? " · " + entry.caption : ""}` });
+    } catch (e) { console.warn(`[ASSURED] forward file → ${a}: ${e?.response?.data?.error?.message || e.message}`); }
+  }
+}
+
+/**
+ * A photo / document arrived (called by routes/meta_webhook.js).
+ * Returns true when it belonged to an open ZimQuote Assured job.
+ */
+export async function handleAssuredMedia({ from, data, mime = "", filename = "", caption = "" }) {
+  const id = await assuredAwaitingMedia(from);
+  if (!id) return false;
+  const job = await _job(id);
+  if (!job || !OPEN.includes(job.status)) { await _set(from, "zqa", null); return false; }
+  const m = String(mime || "").split(";")[0].trim().toLowerCase();
+  const ext = MIME_EXT[m];
+  if (!ext) { await _say(from, "⚠️ Please send a photo (JPG / PNG) or a PDF, Word or Excel document."); return true; }
+  if (!data || !data.length) { await _say(from, "❌ We couldn't read that file - please send it again."); return true; }
+  if (data.length > MAX_BYTES) { await _say(from, "⚠️ That file is too big (16 MB max). Please send a smaller photo or document."); return true; }
+  if ((job.media || []).length >= MAX_FILES) { _burst(from, job, { full: true }); return true; }
+  const name = `${job.ref.toLowerCase()}-${Date.now().toString(36)}${crypto.randomBytes(3).toString("hex")}.${ext}`;
+  try {
+    await fs.promises.mkdir(FILES_DIR, { recursive: true });
+    await fs.promises.writeFile(path.join(FILES_DIR, name), data);
+  } catch (e) {
+    console.error("[ASSURED] save file:", e.message);
+    await _say(from, "❌ We couldn't save that file - please send it again.");
+    return true;
+  }
+  const image = m.startsWith("image/");
+  const entry = { name, mime: m, size: data.length, image, original: cut(String(filename || "").replace(/[\r\n]/g, " "), 100),
+                  caption: cut(oneLine(caption), 300), from: "customer", at: new Date() };
+  const r = await AssuredJob.updateOne({ _id: job._id, [`media.${MAX_FILES - 1}`]: { $exists: false } },
+    { $push: { media: entry, messages: { at: new Date(), from: "customer", text: entry.caption, file: name, image } } });
+  if (!r?.matchedCount) {                      // several arrived at once and the job is full
+    fs.promises.unlink(path.join(FILES_DIR, name)).catch(() => {});
+    _burst(from, job, { full: true });
+    return true;
+  }
+  await _set(from, "zqa", { s: "chat", id: String(job._id), ttl: 60 });
+  _forwardFile(job, entry, data).catch(e => console.warn("[ASSURED] forward:", e.message));
+  _burst(from, job);
+  return true;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1012,19 +1223,37 @@ export async function adminJobs(from) {
 async function _adminView(from, id) {
   const j = await _job(id);
   if (!j) return _say(from, "❌ Job not found.");
+  const files = (j.media || []).length;
+  const lastMsg = (j.messages || []).filter(x => x.text).slice(-1)[0];
   const text =
 `${KINDS[j.kind].icon} *${j.ref}* · ${STATUS[j.status]?.admin || j.status}${j.refundRequested && j.status !== "refunded" ? " · 💸 refund requested" : ""}
 
-${jobLines(j)}
+${cut(jobLines(j), 500)}
 
-👤 ${local(j.customerPhone)}${j.price ? `\n💰 ${money(j.price)}${j.payment?.status === "paid" ? " · paid (" + (j.payment.method || "") + ")" : j.payment?.status === "pending" ? " · payment in progress" : ""}` : ""}${j.partner?.name ? `\n👷 ${j.partner.name} ${local(j.partner.phone)}${j.payout != null ? " · pay " + money(j.payout) : ""}` : ""}${j.problem ? `\n⚠️ ${cut(j.problem, 200)}` : ""}`;
-  let btns;
-  if (j.refundRequested && j.status !== "refunded" && j.payment?.status === "paid") btns = [B(`zqa_ar_${j._id}`, "💸 Mark Refunded"), j.status === "paid" ? B(`zqa_aa_${j._id}`, "👷 Assign Partner") : null, B("zqa_jobs", "📋 All Jobs")];
-  else if (j.status === "new" || j.status === "priced") btns = [B(`zqa_ap_${j._id}`, j.status === "new" ? "💲 Set Price" : "💲 Change Price"), B(`zqa_amp_${j._id}`, "💵 Paid Cash"), B(`zqa_ax_${j._id}`, "❌ Can't Do")];
-  else if (j.status === "paid") btns = [B(`zqa_aa_${j._id}`, "👷 Assign Partner"), B(`zqa_af_${j._id}`, "✅ Mark Done"), B(`zqa_ax_${j._id}`, "❌ Can't Do")];
-  else if (j.status === "assigned") btns = [B(`zqa_af_${j._id}`, "✅ Mark Done"), B(`zqa_aa_${j._id}`, "👷 Reassign"), B("zqa_jobs", "📋 All Jobs")];
-  else btns = [B("zqa_jobs", "📋 All Jobs")];
-  return _ask(from, text, btns.filter(Boolean));
+👤 ${local(j.customerPhone)}${j.price ? `\n💰 ${money(j.price)}${j.payment?.status === "paid" ? " · paid (" + (j.payment.method || "") + ")" : j.payment?.status === "pending" ? " · payment in progress" : ""}` : ""}${j.partner?.name ? `\n👷 ${j.partner.name} ${local(j.partner.phone)}${j.payout != null ? " · pay " + money(j.payout) : ""}` : ""}${files ? `\n📎 ${files} photo/document${files === 1 ? "" : "s"}${SITE() ? " - " + SITE() + "/zq-admin/jobs/" + j._id : ""}` : ""}${lastMsg ? `\n💬 Last (${lastMsg.from}): "${cut(oneLine(lastMsg.text), 120)}"` : ""}${j.problem ? `\n⚠️ ${cut(j.problem, 160)}` : ""}`;
+  const rows = [];
+  const refund = j.refundRequested && j.status !== "refunded" && j.payment?.status === "paid";
+  if (refund) rows.push(R(`zqa_ar_${j._id}`, "💸 Mark Refunded", `Confirm ${money(j.price)} was sent back`));
+  if (j.status === "new" || j.status === "priced") {
+    rows.push(R(`zqa_ap_${j._id}`, j.status === "new" ? "💲 Set Price" : "💲 Change Price", "Customer gets the price + Pay button"));
+    rows.push(R(`zqa_am_${j._id}`, "💬 Message Customer", "Ask for details or photos"));
+    if (j.status === "priced") rows.push(R(`zqa_aq_${j._id}`, "📨 Resend Price", `Send the ${money(j.price)} Pay card again`));
+    rows.push(R(`zqa_amp_${j._id}`, "💵 Paid Cash / Bank", "Mark paid without EcoCash"));
+    rows.push(R(`zqa_ax_${j._id}`, "❌ Can't Do It", "Tell the customer we can't take it"));
+  } else if (j.status === "paid") {
+    rows.push(R(`zqa_aa_${j._id}`, "👷 Assign Partner", "Pick or type who does the job"));
+    rows.push(R(`zqa_am_${j._id}`, "💬 Message Customer"));
+    rows.push(R(`zqa_af_${j._id}`, "✅ Mark Done", "Finished without assigning"));
+    if (!refund) rows.push(R(`zqa_ax_${j._id}`, "❌ Can't Do It", "Customer told, refund flagged"));
+  } else if (j.status === "assigned") {
+    rows.push(R(`zqa_af_${j._id}`, "✅ Mark Done"));
+    rows.push(R(`zqa_aa_${j._id}`, "👷 Reassign"));
+    rows.push(R(`zqa_am_${j._id}`, "💬 Message Customer"));
+  } else {
+    rows.push(R(`zqa_am_${j._id}`, "💬 Message Customer"));
+  }
+  rows.push(R("zqa_jobs", "📋 All Jobs"));
+  return _pick(from, text, rows);
 }
 
 async function _adminPricePicker(from, id) {
@@ -1102,6 +1331,19 @@ Customer told.${partnerVia === "template" ? "\n📨 Partner got a template (outs
 async function _adminAction(from, act, id, extra) {
   switch (act) {
     case "av": return _adminView(from, id);
+    case "am": {
+      const j = await _job(id);
+      if (!j) return _say(from, "❌ Job not found.");
+      await _set(from, "zqaAdm", { s: "msg", id: String(j._id) });
+      return _say(from, `💬 *Message ${local(j.customerPhone)}* about ${j.ref}\nType it below - e.g. _Please send a photo of the leak_.\n\nTheir reply comes back to you here. _Type *cancel* to stop._`);
+    }
+    case "aq": {
+      const j = await _job(id);
+      if (!j || j.status !== "priced") return _adminView(from, id);
+      const via = await sendQuote(j);
+      await _set(j.customerPhone, "zqa", { s: "chat", id: String(j._id), ttl: 6 * 60 });
+      return _ask(from, `📨 ${money(j.price)} Pay card sent again to ${local(j.customerPhone)} (${via}).`, [B("zqa_jobs", "📋 All Jobs")]);
+    }
     case "ap": return _adminPricePicker(from, id);
     case "apv": return _adminSetPrice(from, id, extra);
     case "ax": {
@@ -1199,6 +1441,16 @@ async function _adminTyped(from, raw) {
   const st = td.zqaAdm;
   if (!_fresh(st, 30)) { if (st) await _set(from, "zqaAdm", null); return false; }
   if (_menuWord.test(t) || /^cancel$/i.test(t)) { await _set(from, "zqaAdm", null); if (/^cancel$/i.test(t)) { await _say(from, "👍 Stopped."); return true; } return false; }
+  if (st.s === "msg") {
+    try {
+      const via = await sendCustomerMessage(st.id, t, { by: `admin ${local(from)}` });
+      await _set(from, "zqaAdm", null);
+      const j = await _job(st.id);
+      await _ask(from, `✅ Sent to ${local(j.customerPhone)}${via === "template" ? " (template - they haven't chatted in 24h)" : via === "failed" ? " ⚠️ not delivered - call them" : ""}. Their reply will come here.`,
+        ["new", "priced"].includes(j.status) ? [B(`zqa_ap_${j._id}`, j.status === "new" ? "💲 Set Price" : "💲 Change Price"), B(`zqa_av_${j._id}`, "📄 Open Job")] : [B(`zqa_av_${j._id}`, "📄 Open Job")]);
+    } catch (e) { await _say(from, `❌ ${e.message}`); }
+    return true;
+  }
   if (st.s === "price") {
     const pm = t.match(/^\$?\s*(\d+(?:\.\d{1,2})?)\s*(.*)$/);
     if (!pm) { await _say(from, "Type the price as a number, e.g. *6* or *45 includes parts* - or *cancel*."); return true; }
@@ -1267,9 +1519,14 @@ export async function handleAssuredMessage({ from, action }) {
   const td = await _getTd(from);
   const st = td.zqa;
   if (st) {
-    if (!_fresh(st, 120)) { await _set(from, "zqa", null); }
+    if (!_fresh(st, st.ttl || 120)) { await _set(from, "zqa", null); }
     else {
       if (_menuWord.test(raw)) { await _set(from, "zqa", null); return false; }
+      if (st.s === "chat" && /^(cancel|stop|exit|quit)$/i.test(raw)) {
+        await _set(from, "zqa", null);
+        await showJob(from, st.id, { noChat: true });
+        return true;
+      }
       if (/^(cancel|stop|exit|quit)$/i.test(raw)) {
         await _set(from, "zqa", null);
         await _ask(from, "👍 Stopped. Nothing was booked.", [B("zqa_home", "⚡ Book a Service"), B("main_menu_back", "🏠 Main Menu")]);
@@ -1287,6 +1544,8 @@ export async function handleAssuredMessage({ from, action }) {
       } else if (st.s === "problem") {
         await _problem(from, st.id, raw);
         return true;
+      } else if (st.s === "chat") {
+        if (await _chatText(from, st, raw)) return true;
       } else if (st.k) {
         await _flowText(from, st, raw);
         return true;
@@ -1332,14 +1591,14 @@ async function _route(from, a) {
   if (m) { await _set(from, "zqaAdm", null); return _startFlow(from, m[1]); }
 
   // Admin actions
-  m = a.match(/^zqa_(av|ap|apv|ax|axy|amp|ampy|aa|aat|aap|aao|apo|af|ar|ary)_([a-f0-9]{24})(?:_(.+))?$/);
+  m = a.match(/^zqa_(av|am|aq|ap|apv|ax|axy|amp|ampy|aa|aat|aap|aao|apo|af|ar|ary)_([a-f0-9]{24})(?:_(.+))?$/);
   if (m) {
     if (!(await isAdmin(from))) return _say(from, "This option is for the ZimQuote team.");
     return _adminAction(from, m[1], m[2], m[3]);
   }
 
   // Customer / partner actions
-  m = a.match(/^zqa_(v|eco|ecox|pay|card|chk|no|cx|cxy|ok|prob|pd|rt)_([a-f0-9]{24})(?:_(\d))?$/);
+  m = a.match(/^zqa_(v|msg|eco|ecox|pay|card|chk|no|cx|cxy|ok|prob|pd|rt)_([a-f0-9]{24})(?:_(\d))?$/);
   if (!m) return _say(from, "That option has expired. Type *menu* to continue.");
   const [, act, id, extra] = m;
   const j = await _job(id);
@@ -1358,6 +1617,10 @@ async function _route(from, a) {
 
   switch (act) {
     case "v":    return showJob(from, j._id);
+    case "msg":
+      if (!OPEN.includes(j.status)) return showJob(from, j._id);
+      await _set(from, "zqa", { s: "chat", id: String(j._id), ttl: 60 });
+      return _say(from, `💬 Type your message for *${j.ref}*${MEDIA.enabled ? ` or send photos / documents (up to ${ASK_FILES})` : ""}. We'll reply here.\n_Type *menu* for the main menu._`);
     case "eco": {
       if (j.status !== "priced") return showJob(from, j._id);
       const own = ecoNumber(from);
@@ -1445,5 +1708,6 @@ setTimeout(() => { ensureSweeper(); sweep().catch(() => {}); }, 45 * 1000).unref
 export default {
   KINDS, STATUS, handleAssuredMessage, createJob, applyPrice, sendQuote, markPaid, checkPayment,
   assignPartner, markDone, cancelJob, declineJob, markRefunded, setPayout, partnerOptions, parsePartner,
-  showHome, showMine, showJob, adminJobs, adminPhones, isAdmin, jobLines, jobOneLine, sweep
+  showHome, showMine, showJob, adminJobs, adminPhones, isAdmin, jobLines, jobOneLine, sweep,
+  sendCustomerMessage, handleAssuredMedia, assuredAwaitingMedia, enableAssuredMedia, filePath, MEDIA
 };

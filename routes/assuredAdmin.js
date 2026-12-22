@@ -22,13 +22,15 @@
 //   POST /zq-admin/jobs/:id/refunded    refund sent → customer told
 //   POST /zq-admin/jobs/:id/payout      partner pay amount / paid
 //   POST /zq-admin/jobs/:id/note        internal note
+//   POST /zq-admin/jobs/:id/message     message the customer (their reply comes back to the admins)
+//   GET  /zq-admin/jobs/:id/file/:name  a photo / document the customer sent (private)
 // ═════════════════════════════════════════════════════════════════════════════
 import mongoose from "mongoose";
 import AssuredJob from "../models/assuredJob.js";
 import {
   KINDS, STATUS, createJob, applyPrice, sendQuote, markPaid, checkPayment, assignPartner, markDone,
   cancelJob, declineJob, markRefunded, setPayout, partnerOptions, jobLines, jobOneLine,
-  money, local, intl, fmtWhen, cardEnabled, ensureSweeper
+  money, local, intl, fmtWhen, cardEnabled, ensureSweeper, sendCustomerMessage, filePath
 } from "../services/assuredDesk.js";
 
 const isId = s => /^[a-f0-9]{24}$/i.test(String(s || ""));
@@ -116,7 +118,7 @@ export function registerAssuredAdminRoutes(router, { requireSupplierAdmin, layou
 <tbody>${rows.map(j => `<tr style="border-top:1px solid #f1f5f9">
   <td style="padding:10px;white-space:nowrap"><b>${esc(j.ref)}</b><div style="color:#9ca3af;font-size:11px">${esc(fmtWhen(j.createdAt))}</div></td>
   <td style="padding:10px;white-space:nowrap">${esc(KINDS[j.kind]?.icon || "")} ${esc(KINDS[j.kind]?.short || j.kind)}</td>
-  <td style="padding:10px;max-width:320px">${esc(jobOneLine(j).slice(0, 140))}</td>
+  <td style="padding:10px;max-width:320px">${esc(jobOneLine(j).slice(0, 140))}${(j.media || []).length ? ` <span title="photos / documents">📎${j.media.length}</span>` : ""}${(j.messages || []).length && j.messages[j.messages.length - 1].from === "customer" && j.messages[j.messages.length - 1].text ? ` <span title="customer replied">💬</span>` : ""}</td>
   <td style="padding:10px;white-space:nowrap">${wa(j.customerPhone)}${/^263/.test(j.customerPhone) ? "" : " 🌍"}</td>
   <td style="padding:10px;white-space:nowrap">${j.price ? money(j.price) : "-"}${j.payout != null ? `<div style="color:#9ca3af;font-size:11px">pay ${money(j.payout)}</div>` : ""}</td>
   <td style="padding:10px">${statusBadge(j)}</td>
@@ -229,6 +231,21 @@ ${html || box('<div style="color:#6b7280">Nothing owed. 👍</div>')}`));
     } catch (e) { res.status(500).send(layout("Partner Payouts", `<p>Error: ${esc(e.message)}</p>`)); }
   });
 
+  // ── FILE (photo / document the customer sent) ───────────────────────────────
+  router.get("/jobs/:id/file/:name", requireSupplierAdmin, async (req, res) => {
+    try {
+      if (!isId(req.params.id)) return res.status(404).send("Not found");
+      const j = await AssuredJob.findById(req.params.id, { media: 1, ref: 1 }).lean();
+      const m = (j?.media || []).find(x => x.name === req.params.name);
+      const fp = m && filePath(m.name);
+      if (!fp) return res.status(404).send("Not found");
+      res.setHeader("Content-Type", m.mime || "application/octet-stream");
+      res.setHeader("Content-Disposition", `${m.image || m.mime === "application/pdf" ? "inline" : "attachment"}; filename="${String(m.original || m.name).replace(/[^\w.\- ]+/g, "_")}"`);
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.sendFile(fp, err => { if (err && !res.headersSent) res.status(404).send("File missing"); });
+    } catch (e) { res.status(500).send("Error"); }
+  });
+
   // ── ONE JOB ─────────────────────────────────────────────────────────────────
   router.get("/jobs/:id", requireSupplierAdmin, async (req, res) => {
     try {
@@ -302,12 +319,32 @@ ${j.cancelReason ? `<div style="color:#6b7280;margin-top:6px">Reason: ${esc(j.ca
       }
       actions += box(`${h("📝 Internal note")}<form method="post" action="/zq-admin/jobs/${j._id}/note"><textarea name="note" rows="2" style="${inp}">${esc(j.adminNote || "")}</textarea><button class="btn btn-gray btn-sm" style="margin-top:6px">Save note</button></form>`);
 
+      const fileUrl = name => `/zq-admin/jobs/${j._id}/file/${encodeURIComponent(name)}`;
+      const mediaByName = Object.fromEntries((j.media || []).map(m => [m.name, m]));
+      const chatRows = (j.messages || []).map(x => {
+        const mine = x.from === "admin";
+        const m = x.file ? mediaByName[x.file] : null;
+        const file = m ? (m.image
+          ? `<a href="${fileUrl(m.name)}" target="_blank"><img src="${fileUrl(m.name)}" alt="photo" style="max-width:220px;max-height:220px;border-radius:8px;display:block;margin-top:4px"></a>`
+          : `<a href="${fileUrl(m.name)}" target="_blank">📄 ${esc(m.original || m.name)}</a>`) : "";
+        return `<div style="display:flex;justify-content:${mine ? "flex-end" : "flex-start"};margin:6px 0">
+  <div style="max-width:85%;background:${mine ? "#dcfce7" : "#f3f4f6"};padding:8px 10px;border-radius:10px">
+    <div style="font-size:11px;color:#6b7280">${mine ? "ZimQuote" + (x.by ? " · " + esc(x.by) : "") : "Customer"} · ${esc(fmtWhen(x.at))}</div>
+    ${x.text ? `<div style="white-space:pre-wrap">${esc(x.text)}</div>` : ""}${file}
+  </div></div>`;
+      }).join("");
+      const chat = box(`${h(`💬 Messages &amp; files${(j.media || []).length ? ` · 📎 ${j.media.length}` : ""}`)}
+<div style="max-height:460px;overflow-y:auto">${chatRows || '<div style="color:#6b7280;font-size:13px">No messages or photos yet.</div>'}</div>
+<form method="post" action="/zq-admin/jobs/${j._id}/message" style="margin-top:10px">
+  <textarea name="text" rows="2" required placeholder="Ask for details or photos, e.g. Please send a photo of the leak" style="${inp}"></textarea>
+  <button class="btn btn-blue btn-sm" style="margin-top:6px">Send to customer on WhatsApp</button>
+</form>`);
       const hist = box(`${h("History")}<table style="width:100%;font-size:12px;border-collapse:collapse">${(j.history || []).slice().reverse().map(x => `<tr style="border-top:1px solid #f1f5f9"><td style="padding:5px;white-space:nowrap;color:#6b7280">${esc(fmtWhen(x.at))}</td><td style="padding:5px">${esc(x.by)}</td><td style="padding:5px"><b>${esc(x.event)}</b> ${esc(x.note || "")}</td></tr>`).join("")}</table>`);
 
       res.send(layout(`Job: ${j.ref}`, `${msgBox(req)}
 <div style="margin-bottom:10px"><a href="/zq-admin/jobs">← Jobs Desk</a></div>
 <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px" class="grid2">
-  <div>${info}${hist}</div><div>${actions}</div>
+  <div>${info}${chat}${hist}</div><div>${actions}</div>
 </div>
 <style>@media(max-width:900px){.grid2{grid-template-columns:1fr!important}}</style>`));
     } catch (e) {
@@ -379,6 +416,10 @@ ${j.cancelReason ? `<div style="color:#6b7280;margin-top:6px">Reason: ${esc(j.ca
     const paidFlag = b.return === "payouts" ? true : b.paid === "1";
     await setPayout(id, { payout: b.payout === undefined ? null : b.payout, paid: paidFlag, by: by(req) });
     return "Partner pay saved";
+  });
+  act("message", async (id, b, req) => {
+    const via = await sendCustomerMessage(id, b.text, { by: by(req) });
+    return `Message sent (${via}${via === "template" ? " - they haven't chatted in 24h" : ""}). Their reply comes to your WhatsApp and shows here.`;
   });
   act("note", async (id, b) => {
     await AssuredJob.updateOne({ _id: new mongoose.Types.ObjectId(id) }, { $set: { adminNote: String(b.note || "").slice(0, 2000) } });
