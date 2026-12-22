@@ -350,6 +350,7 @@ router.get("/schools", requireSupplierAdmin, async (req, res) => {
     }
     if (status === "active")   query.active = true;
     if (status === "inactive") query.active = false;
+    if (status === "trial")    query.$and = [...(query.$and || []), { $or: [{ trialActive: true }, { applicationsAccess: "locked" }] }];
     if (tier)  query.tier = tier;
     if (city)  query.city = city;
 
@@ -380,12 +381,15 @@ router.get("/schools", requireSupplierAdmin, async (req, res) => {
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
             <a href="/zq-admin/schools/new" class="btn btn-green btn-sm">➕ Register School</a>
             <a href="/zq-admin/institutions/new" class="btn btn-sm" style="background:#0891b2;color:#fff">🎓 Register College</a>
+            ${req.query.ok ? `<div style="background:#dcfce7;color:#166534;padding:10px 12px;border-radius:8px;margin-bottom:10px;font-size:13px">✅ ${esc(req.query.ok)}</div>` : ""}
+            ${req.query.err ? `<div style="background:#fee2e2;color:#991b1b;padding:10px 12px;border-radius:8px;margin-bottom:10px;font-size:13px">⚠️ ${esc(req.query.err)}</div>` : ""}
             <form method="GET" class="filter-form">
               <input name="search" placeholder="Name, phone, city..." value="${esc(search)}" />
               <select name="status">
                 <option value="">All Status</option>
                 <option ${status === 'active'   ? 'selected' : ''} value="active">Active</option>
                 <option ${status === 'inactive' ? 'selected' : ''} value="inactive">Inactive</option>
+                <option ${status === 'trial' ? 'selected' : ''} value="trial">🧪 On trial</option>
               </select>
               <select name="tier">
                 <option value="">All Plans</option>
@@ -416,13 +420,16 @@ router.get("/schools", requireSupplierAdmin, async (req, res) => {
               <td>${esc(s.suburb || "")}${s.suburb ? ", " : ""}${esc(s.city)}</td>
               <td><span class="tag" style="font-size:11px">${esc(s.type || "combined")}</span></td>
               <td>${badge(s.tier || "none", tierColor(s.tier))}</td>
-              <td>${badge(s.active ? 'Active' : 'Inactive', s.active ? 'green' : 'gray')}</td>
+              <td>${badge(s.active ? 'Active' : 'Inactive', s.active ? 'green' : 'gray')}${(s.trialActive || s.applicationsAccess === "locked") ? " " + badge("🧪 Trial", "orange") : ""}</td>
               <td>${s.admissionsOpen ? "🟢 Open" : "🔴 Closed"}</td>
               <td>⭐ ${(s.rating || 0).toFixed(1)}</td>
      <td>
   <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
     <a href="/zq-admin/schools/${s._id}" class="btn-link">Manage →</a>
     <a href="/zq-admin/schools/${s._id}/offer" class="btn-link">Send Offer</a>
+    ${(s.trialActive || s.applicationsAccess === "locked")
+      ? `<form method="POST" action="/zq-admin/school-trials/${s._id}/end" style="display:inline;margin:0" onsubmit="return confirm('End the trial for ${esc(String(s.schoolName || "").replace(/'/g, ""))}? Silent - the school is not notified. The listing goes back to how it was before the trial.')"><input type="hidden" name="mode" value="revert"><button class="btn btn-sm" style="background:#fff7ed;color:#c2410c;border:1px solid #fed7aa;padding:4px 10px">⏹ End trial</button></form>`
+      : `<form method="POST" action="/zq-admin/school-trials/${s._id}/start" style="display:inline;margin:0" onsubmit="return confirm('Put ${esc(String(s.schoolName || "").replace(/'/g, ""))} on trial? Silent - the school is listed and searchable, sees masked numbers / enquiries / applications with Activate buttons, until you end it or they pay.')"><input type="hidden" name="days" value="0"><button class="btn btn-sm" style="background:#fefce8;color:#a16207;border:1px solid #fde68a;padding:4px 10px">🧪 Trial</button></form>`}
   </div>
 </td>
             </tr>`).join("") : `
@@ -1200,7 +1207,7 @@ router.get("/schools/:id", requireSupplierAdmin, async (req, res) => {
               return rows;
             })()}
             <dt>Plan</dt><dd>${badge(school.tier || "none", tierColor(school.tier))}</dd>
-            <dt>Status</dt><dd>${badge(school.active ? 'Active' : 'Inactive', school.active ? 'green' : 'gray')}</dd>
+            <dt>Status</dt><dd>${badge(school.active ? 'Active' : 'Inactive', school.active ? 'green' : 'gray')}${(school.trialActive || school.applicationsAccess === "locked") ? " " + badge("🧪 Trial" + (school.trialEndsAt ? " until " + new Date(school.trialEndsAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : ""), "orange") : ""}</dd>
             <dt>Admissions</dt><dd>${school.admissionsOpen ? "🟢 Open" : "🔴 Closed"}</dd>
             <dt>Subscription Ends</dt><dd>${renewDate}</dd>
             <dt>Rating</dt><dd>⭐ ${(school.rating || 0).toFixed(1)} (${school.reviewCount || 0} reviews)</dd>
@@ -3205,6 +3212,11 @@ router.get("/schools/:id/activate", requireSupplierAdmin, async (req, res) => {
         </p>
 
         <form method="POST" action="/zq-admin/schools/${school._id}/activate" class="edit-form">
+          <div class="fg full" style="background:#fefce8;border:1px solid #fde68a;border-radius:8px;padding:12px;margin-bottom:14px">
+            <label style="font-weight:600;cursor:pointer"><input type="checkbox" name="trial" value="1" ${school.trialActive ? "checked" : ""}
+              onchange="var t=this.form.tier; if(t){ t.required=!this.checked; }"> 🧪 Trial</label>
+            <p style="font-size:12.5px;color:#713f12;margin:6px 0 0">List the school now (search &amp; school groups) for the number of days below, but parent numbers are masked and enquiries &amp; applications open as a preview until they pay <strong>$100/year</strong> by EcoCash from WhatsApp. No payment record or receipt is created for a trial; plan / tier / amount are ignored.</p>
+          </div>
           <div class="form-grid">
             <div class="fg">
               <label>Plan / Tier</label>
@@ -3343,6 +3355,16 @@ router.post("/schools/:id/activate", requireSupplierAdmin, async (req, res) => {
 
     const school = await SchoolProfile.findById(req.params.id);
     if (!school) return res.redirect("/zq-admin/schools");
+
+    // ── 🧪 Trial: listed + searchable, contacts masked, leads held until $100 EcoCash
+    if (req.body.trial === "1") {
+      const _tDays = Math.max(1, Math.min(365, Number(durationDays) || 30));
+      const { startSchoolTrial } = await import("../services/schoolApplicationLeads.js");
+      await startSchoolTrial(school._id, { days: _tDays, activate: true });
+      if (setVerified === "true") await SchoolProfile.updateOne({ _id: school._id }, { $set: { verified: true } });
+      return res.redirect(`/zq-admin/schools/${school._id}?success=` + encodeURIComponent(
+        `🧪 Trial started for ${_tDays} days - ${school.schoolName} is listed and searchable. Parent numbers are masked and enquiries / applications open as a preview until they pay $100/year by EcoCash.`));
+    }
 
     const now       = new Date();
     const days      = Number(durationDays) || 30;

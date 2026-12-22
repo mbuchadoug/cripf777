@@ -1587,7 +1587,7 @@ _Filters tried: ${filterSummary}_
 📞 ZimQuote Admin: 0789 901 058`
       );
       return sendButtons(from, {
-        text: "What would you like to do?\n\n🧑‍🏫 _Looking for extra lessons? See our private tutors._",
+        text: "What would you like to do?\n\n🧑‍🏫 _Looking for extra lessons? See our private tutors._\n🧑‍🏫 _Are you a tutor? Reply *tutor signup* to list your lessons._",
         buttons: [
           { id: "zqtg_open_default",    title: "🧑‍🏫 Private Tutors" },
           { id: "school_search_refine", title: "🔄 Search Again" },
@@ -1647,7 +1647,7 @@ _Or type a new search, e.g. "primary borrowdale" or a school name._`
   );
 
   // ── Private tutors boost: suggest tutors next to every school result ──────
-  let _tutText = "Or:";
+  let _tutText = "Or:\n\n🧑‍🏫 _Are you a tutor? Reply *tutor signup* to list your lessons on ZimQuote._";
   try {
     const { getTutorSuggestions } = await import("./groupSmartLink.js");
     const _ts = await getTutorSuggestions({ city: search.city || "", limit: 3 });
@@ -1658,6 +1658,7 @@ _Or type a new search, e.g. "primary borrowdale" or a school name._`
         (_names ? ` - ${_names}${_ts.total > 3 ? " and more" : ""}` : "") +
         `.\nTap *Private Tutors* for the full numbered list.` +
         (_ts.link ? `\n🔗 Share: ${_ts.link}` : "") +
+        `\n\n🧑‍🏫 *Are you a tutor?* Reply *tutor signup* to list your lessons here too.` +
         `\n\n_Type *back* to go back._`;
     }
   } catch (e) { console.warn("[SCHOOL SEARCH] tutor suggestions:", e.message); }

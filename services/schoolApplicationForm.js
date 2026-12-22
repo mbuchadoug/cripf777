@@ -152,11 +152,19 @@ export async function emailApplicationToSchool({ school, data, applicantPhone })
 // ─── NOTIFY SCHOOL + WHATSAPP: web form submission ───────────────────────────
 // Called when parent submits the web form at /apply/school/:id
 export async function notifySchoolWebSubmission({ school, data, applicantPhone }) {
+  // Trial school: the application waits behind the activation (masked preview +
+  // EcoCash unlock, services/schoolApplicationLeads.js) - no full email / number.
+  let _trialHeld = false;
+  try {
+    const { routeLockedSchoolApplication } = await import("./schoolApplicationLeads.js");
+    _trialHeld = await routeLockedSchoolApplication({ school, data, parentPhone: data?.parentPhone || applicantPhone || "", source: "parent_web" });
+  } catch (_) {}
+
   // 1. Email
-  await emailApplicationToSchool({ school, data, applicantPhone: applicantPhone || "" });
+  if (!_trialHeld) await emailApplicationToSchool({ school, data, applicantPhone: applicantPhone || "" });
 
   // 2. WhatsApp to school notify phone
-  if (school.applicationForm?.notifyPhone) {
+  if (!_trialHeld && school.applicationForm?.notifyPhone) {
     try {
       const { sendButtons: _sb } = await import("./metaSender.js");
       const notifyNum = _normPhone(school.applicationForm.notifyPhone);
@@ -247,6 +255,12 @@ export async function notifySchoolApplyLinkOpened({ school, visitorPhone, source
       flyer: "flyer QR", social: "social media"
     };
     const sourceLabel = sourceLabels[source] || "link";
+    // Trial school: masked visitor number (services/schoolApplicationLeads.js)
+    let _shownVisitor = visitorPhone ? _displayPhone(visitorPhone) : "";
+    try {
+      const L = await import("./schoolApplicationLeads.js");
+      if (visitorPhone && await L.isContactsLocked(school)) _shownVisitor = L.maskPhone(visitorPhone) + " (activate to see)";
+    } catch (_) {}
     const timeStr = new Date().toLocaleString("en-GB", {
       day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
       timeZone: "Africa/Harare"
@@ -257,7 +271,7 @@ export async function notifySchoolApplyLinkOpened({ school, visitorPhone, source
         `🏫 ${school.schoolName}\n` +
         `📱 Via: ${sourceLabel}\n` +
         `⏰ ${timeStr}\n` +
-        (visitorPhone ? `📞 Visitor: *${_displayPhone(visitorPhone)}*\n` : "") +
+        (visitorPhone ? `📞 Visitor: *${_shownVisitor}*\n` : "") +
         `\n_They may be interested in enrolling. Follow up if no application arrives._`,
       buttons: [{ id: "school_my_profile", title: "🏫 My School" }]
     });

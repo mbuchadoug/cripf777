@@ -4602,6 +4602,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
     { href: "/zq-admin/schools",         label: "🏫 Schools",             active: isSchools && t !== "Register School" },
     { href: "/zq-admin/schools/new",     label: "➕ Register School",     active: t === "Register School" },
     { href: "/zq-admin/school-applications", label: "📝 Applications",    active: t.startsWith("School Applications") || t === "New Application" },
+    { href: "/zq-admin/school-trials",       label: "🧪 School Trials",   active: t === "School Trials" },
     // ── Bikers / deliveries ───────────────────────────────────────────────────
     { divider: "BIKERS" },
     { href: "/zq-admin/bikers",          label: "🏍️ Riders",              active: isBikers },
@@ -17220,11 +17221,12 @@ router.get("/school-activity/schools", requireSupplierAdmin, async (req, res) =>
       query.$or = [{ schoolName: rx }, { phone: rx }, { city: rx }, { suburb: rx }];
     }
     const docs = await SP.find(query)
-      .select("schoolName phone city suburb active verified notificationContacts")
+      .select("schoolName phone city suburb active verified notificationContacts trialActive applicationsAccess")
       .sort({ active: -1, schoolName: 1 }).limit(q ? 80 : 2000).lean();
     res.json({ ok: true, count: docs.length, schools: docs.map(s => ({
       id: String(s._id), name: s.schoolName || "", phone: s.phone || "",
       city: s.city || "", suburb: s.suburb || "", active: !!s.active, verified: !!s.verified,
+      trial: s.applicationsAccess !== "unlocked" && (s.trialActive === true || s.applicationsAccess === "locked"),
       contacts: (s.notificationContacts || []).length
     })) });
   } catch (err) { res.status(400).json({ ok: false, error: err.message }); }
@@ -17263,7 +17265,7 @@ router.get("/school-activity", requireSupplierAdmin, async (req, res) => {
 
       <label style="font-size:12px;font-weight:600;display:block;margin:14px 0 4px">Contact shown to the school</label>
       <select id="saContactMode" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
-        <option value="auto" selected>🧩 Auto - FULL number to active schools, MASKED to inactive</option>
+        <option value="auto" selected>🧩 Auto - FULL number to active schools, MASKED to inactive &amp; 🧪 trial</option>
         <option value="mask">🕵️ Masked - teaser only (+263 77 2XX XXXX); unlock on activation</option>
         <option value="show">📞 Show - reveal the full visitor number</option>
       </select>
@@ -17331,7 +17333,7 @@ router.get("/school-activity", requireSupplierAdmin, async (req, res) => {
     if(!rows.length){ list.innerHTML='<div style="padding:10px;color:var(--muted);font-size:12px">No match.</div>'; return; }
     list.innerHTML=rows.slice(0,cap).map(function(s){
       var meta=[s.suburb,s.city].filter(Boolean).join(', ');
-      var badge=s.active?'':' <span style="color:#b91c1c;font-size:10px">inactive</span>';
+      var badge=s.trial?' <span style="color:#c2410c;font-size:10px">🧪 trial</span>':(s.active?'':' <span style="color:#b91c1c;font-size:10px">inactive</span>');
       return '<label style="display:flex;align-items:flex-start;gap:8px;padding:6px 4px;border-bottom:1px solid #f1f5f9;cursor:pointer;font-size:12px">'
         +'<input type="checkbox" '+(SA_sel[s.id]?'checked':'')+' onchange="saToggle(this)" data-id="'+saEsc(s.id)+'" data-name="'+saEsc(s.name)+'" style="margin-top:2px"/>'
         +'<span style="flex:1"><strong>'+saEsc(s.name)+'</strong>'+(s.verified?' ✅':'')+badge+'<br>'
@@ -17396,6 +17398,35 @@ router.post("/school-activity/send", requireSupplierAdmin, async (req, res) => {
       try {
         const school = await SP.findById(id).lean();
         if (!school) { failed++; continue; }
+        // 🧪 Trial schools (services/schoolApplicationLeads.js): enquiries become a
+        // locked "View Enquiry" lead (masked preview + EcoCash activation); views
+        // show a masked number. Paid / inactive schools work exactly as before.
+        let _trialL = null;
+        try {
+          const _L = await import("../services/schoolApplicationLeads.js");
+          if (await _L.isContactsLocked(school)) _trialL = _L;
+        } catch (_) {}
+        if (_trialL && kind === "enquiry") {
+          await _trialL.createSchoolApplication({
+            schoolId: school._id, kind: "enquiry", enquiryType: "message",
+            message: note || "A parent is enquiring about your school.",
+            parentPhone: visitor || "", source: "admin_activity", createdBy: "admin"
+          }, { notify: true });
+          SP.findByIdAndUpdate(id, { $inc: { inquiries: 1 } }).catch(() => {});
+          if (visitor) masked++;
+          sent++;
+          await new Promise(r2 => setTimeout(r2, 1200));
+          continue;
+        }
+        if (_trialL && kind !== "enquiry") {
+          const _shown = visitor ? _pvMaskPhone(visitor) : "A parent";
+          if (visitor) masked++;
+          if (viewsToAdd > 0) SP.findByIdAndUpdate(id, { $inc: { monthlyViews: viewsToAdd } }).catch(() => {});
+          await SN.notifyAllSchoolProfileView(school, _shown);
+          sent++;
+          await new Promise(r2 => setTimeout(r2, 1200));
+          continue;
+        }
         const isActive = !!school.active;
 
         // Decide what the school SEES for the visitor's number.

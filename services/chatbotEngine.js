@@ -241,19 +241,30 @@ async function _renderSchoolContactList(from, phone, { filter = "all", title, em
   if (!total) { await sendText(from, emptyMsg); return sendSchoolAccountMenu(from, school); }
 
   const rows = await SchoolContact.find(q).sort({ lastSeen: -1 }).limit(15).lean();
-  const canSeePhone = school.canViewContacts === true;
+  // Trial schools (services/schoolApplicationLeads.js): names + numbers masked,
+  // with a one-tap EcoCash activation to see them in full.
+  let _trialL = null;
+  try {
+    const _L = await import("./schoolApplicationLeads.js");
+    if (await _L.isContactsLocked(school)) _trialL = _L;
+  } catch (_) {}
+  const canSeePhone = school.canViewContacts === true && !_trialL;
   const srcLabel = { profile: "Profile", apply: "Apply", enquiry: "Enquiry", brochure: "Brochure" };
 
   const lines = rows.map((c, i) => {
     const d    = new Date(c.lastSeen || c.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-    const name = c.parentName || c.name || "Parent";
+    const name = _trialL ? (c.parentName || c.name ? _trialL.maskName(c.parentName || c.name) : "Parent") : (c.parentName || c.name || "Parent");
     const ph   = canSeePhone
       ? (String(c.phone).startsWith("263") ? "0" + String(c.phone).slice(3) : c.phone)
-      : "🔒";
+      : _trialL ? _trialL.maskPhone(c.phone) : "🔒";
     return `${i + 1}. ${name} · ${ph} · ${srcLabel[c.source] || c.source} · ${d}${c.converted ? " ✅" : ""}`;
   }).join("\n");
 
   let msg = `${title} (${total})\n${"─".repeat(20)}\n${lines}`;
+  if (_trialL) {
+    await sendText(from, msg + (total > 15 ? `\n\n_Showing the latest 15 of ${total}._` : ""));
+    return _trialL.sendTrialContactsCta(from, school, filter === "enquiries" ? "enquiries" : filter === "applications" ? "applications" : "contacts");
+  }
   if (!canSeePhone) {
     msg += `\n\n🔒 Parent phone numbers are hidden on your plan.\nContact ZimQuote to unlock the contact viewer and follow up with parents directly.`;
   } else if (total > 15) {
@@ -261,6 +272,16 @@ async function _renderSchoolContactList(from, phone, { filter = "all", title, em
   }
   await sendText(from, msg);
   return sendSchoolAccountMenu(from, school);
+}
+
+// Trial schools: a completed WhatsApp application is stored as a locked lead
+// (services/schoolApplicationLeads.js) instead of emailing / texting the full
+// details. Returns true when held; false (= send as before) for every other school.
+async function _zqTrialHeldApp(school, data, from) {
+  try {
+    const { routeLockedSchoolApplication } = await import("./schoolApplicationLeads.js");
+    return await routeLockedSchoolApplication({ school, data: data || {}, parentPhone: from, source: "whatsapp" });
+  } catch (e) { console.warn("[SCHOOL TRIAL APP]", e.message); return false; }
 }
 
 // ── findSupplierByPhone ───────────────────────────────────────────────────────
@@ -3662,6 +3683,11 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
           filter: "applications",
           title: "💬 *WhatsApp Applicants*",
           emptyMsg: "💬 *WhatsApp Applicants*\n\nNo parents have applied through the WhatsApp or web form yet."
+        }),
+        renderLegacyEnquiries: () => _renderSchoolContactList(from, phone, {
+          filter: "enquiries",
+          title: "📬 *Earlier Enquiries*",
+          emptyMsg: "📬 *Earlier Enquiries*\n\nNo earlier enquiries."
         })
       })) return;
     } catch (err) { console.error("[SCHOOL APP INTERCEPT]", err.message); }
@@ -9479,7 +9505,8 @@ if (!isMetaAction) {
             gradeInterest: _saEarlyData.grade, converted: true, appliedAt: new Date(), applicationData: _saEarlyData }
         });
         const _saEarlySchool = _saEarlyId ? await SchoolProfile.findById(_saEarlyId).lean() : null;
-        if (_saEarlySchool) {
+        // Trial school → held as a locked application (masked preview + EcoCash unlock)
+        if (_saEarlySchool && !(await _zqTrialHeldApp(_saEarlySchool, _saEarlyData, from))) {
           await emailApplicationToSchool({ school: _saEarlySchool, data: _saEarlyData, applicantPhone: from });
           // Template alert to head office + chosen branch lines (reaches the
           // school even outside the 24h window, unlike the text below).
@@ -14984,7 +15011,8 @@ if (
         }
       });
       const _saSchool = _saId ? await SchoolProfile.findById(_saId).lean() : null;
-      if (_saSchool) {
+      // Trial school → held as a locked application (masked preview + EcoCash unlock)
+      if (_saSchool && !(await _zqTrialHeldApp(_saSchool, _saData, from))) {
         await emailApplicationToSchool({ school: _saSchool, data: _saData, applicantPhone: from });
           // Template alert to head office + chosen branch lines (reaches the
           // school even outside the 24h window, unlike the text below).

@@ -748,6 +748,14 @@ export async function handleSchoolGroupSmartLink({ from, slug, biz, saveBiz }) {
     const ctaLabel = (group.ctaText || "🏫 Add My School").slice(0, 24);
     const _ctaBtns = [];
     if (!visitorIsSchool) _ctaBtns.push({ id: `zqsg_register_${group.slug}`, title: ctaLabel });
+    // Tutors: one tap to list their lessons (hidden for schools and existing tutors)
+    let _visitorIsTutor = false;
+    try {
+      const _SPt = (await import("../models/supplierProfile.js")).default;
+      _visitorIsTutor = !!(await _SPt.findOne({ phone: cleanPhone, profileType: "tutor" }, { _id: 1 }).lean());
+    } catch (_) {}
+    const _showTutorCta = !visitorIsSchool && !_visitorIsTutor;
+    if (_showTutorCta) _ctaBtns.push({ id: "reg_type_tutor", title: "🧑‍🏫 List as Tutor" });
     _ctaBtns.push({ id: "main_menu_back", title: "🏠 Main Menu" });
 
     const schoolIds = (group.schools || [])
@@ -808,7 +816,8 @@ export async function handleSchoolGroupSmartLink({ from, slug, biz, saveBiz }) {
     const tagline = group.tagline || "Reply with a number to view a school - fees, facilities and enquire about admissions.";
     const _tutorBlock = _tut.tutors.length
       ? `\n\n🧑‍🏫 *Private tutors - extra lessons & exam prep*\n\n${_tutorLines.join("\n\n")}` +
-        (_tut.total > _tut.tutors.length ? `\n\n_+${_tut.total - _tut.tutors.length} more tutors: ${_tut.link}_` : "")
+        (_tut.total > _tut.tutors.length ? `\n\n_+${_tut.total - _tut.tutors.length} more tutors: ${_tut.link}_` : "") +
+        (_showTutorCta ? `\n\n🧑‍🏫 _Are you a tutor? Tap *List as Tutor* below to add your lessons._` : "")
       : "";
     await sendText(from,
 `🏫 *${group.name}*

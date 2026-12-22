@@ -47,6 +47,20 @@ function _timestamp() {
   });
 }
 
+// ── TRIAL schools (services/schoolApplicationLeads.js) ────────────────────────
+// A school on trial is listed and searchable, but parent names/numbers are
+// masked and enquiries are held behind the $100/year activation (masked
+// preview + EcoCash unlock). Paid and inactive schools are NOT affected.
+// Returns null when the alert number's school is not on a locked trial.
+async function _trial(schoolPhone, schoolName) {
+  try {
+    const m = await import("./schoolApplicationLeads.js");
+    const r = await m.lockForNotifyPhone(schoolPhone, schoolName);
+    return r && r.locked && r.school ? { school: r.school, m } : null;
+  } catch (_) { return null; }
+}
+const _TRIAL_NOTE = "Complete your ZimQuote activation to see the full number - reply *menu*.";
+
 // ── Low-level: send a pre-approved Meta template message ──────────────────────
 async function _sendTemplate(to, templateName, variables = []) {
   const phone = _normalizeZimPhone(to); // ← was: String(to).replace(/\D+/g, "")
@@ -117,6 +131,12 @@ export async function notifySchoolProfileView(schoolPhone, schoolName, parentPho
   if (isNavReplay()) return;
   const ts           = _timestamp();
   const normalizedTo = _normalizeZimPhone(schoolPhone);
+  const _t = await _trial(normalizedTo, schoolName);
+  if (_t) {
+    parentPhone = _t.m.maskDigits(parentPhone);
+    // Trial: masked alert WITH an Activate button (card / button template)
+    if (await _t.m.sendTrialViewAlert({ school: _t.school, phone: normalizedTo, parentShown: parentPhone, label: schoolName, ts })) return;
+  }
   try {
     await _sendTemplate(normalizedTo, "school_profile_view", [schoolName, parentPhone, ts]);
     console.log(`[School Notify] school_profile_view sent to ${normalizedTo}`);
@@ -130,7 +150,7 @@ export async function notifySchoolProfileView(schoolPhone, schoolName, parentPho
 School: ${schoolName}
 Parent number: ${parentPhone}
 Time: ${ts}
-
+${_t ? "\n🔒 " + _TRIAL_NOTE + "\n" : ""}
 This is an automated activity alert from ZimQuote.`
       );
     } catch (e) {
@@ -156,6 +176,15 @@ This is an automated activity alert from ZimQuote.`
 export async function notifySchoolEnquiry(schoolPhone, schoolName, parentPhone, message = "") {
   const ts           = _timestamp();
   const normalizedTo = _normalizeZimPhone(schoolPhone);
+
+  // Trial school: the message waits behind the activation (View Enquiry → preview)
+  const _t = await _trial(normalizedTo, schoolName);
+  if (_t) {
+    if (await _t.m.routeLockedEnquiry({ school: _t.school, schoolPhone: normalizedTo, schoolLabelText: schoolName,
+        parentRaw: parentPhone, message, enquiryType: "message" })) return;
+    parentPhone = _t.m.maskFree(parentPhone);
+    message = "Message waiting - " + _TRIAL_NOTE;
+  }
 
   // Full text used for fallback (plain sendText) - always includes message
   const fallbackBody = message
@@ -207,6 +236,8 @@ This is an automated activity alert from ZimQuote.`;
 export async function notifySchoolApplicationInterest(schoolPhone, schoolName, parentPhone) {
   const ts           = _timestamp();
   const normalizedTo = _normalizeZimPhone(schoolPhone);
+  const _t = await _trial(normalizedTo, schoolName);
+  if (_t) { parentPhone = _t.m.maskDigits(parentPhone); _t.m.noteActivateNudge(normalizedTo, _t.school._id).catch(() => {}); }
   try {
     await _sendTemplate(normalizedTo, "school_application_interest", [schoolName, parentPhone, ts]);
     console.log(`[School Notify] school_application_interest sent to ${normalizedTo}`);
@@ -252,7 +283,9 @@ export async function notifySchoolNewLead(schoolPhone, schoolName, parentName, a
     enquiry: "Sent general enquiry",
     view:    "Viewed profile"
   };
-  const actionLabel = actionLabels[action] || action || "Viewed Smart Card";
+  let actionLabel = actionLabels[action] || action || "Viewed Smart Card";
+  const _t = await _trial(normalizedTo, schoolName);
+  if (_t) { parentName = _t.m.maskFree(parentName); actionLabel = _t.m.maskDigits(actionLabel); _t.m.noteActivateNudge(normalizedTo, _t.school._id).catch(() => {}); }
 
   try {
     await _sendTemplate(normalizedTo, "school_new_lead", [
@@ -294,6 +327,13 @@ This is an automated alert from ZimQuote.`
 export async function notifySchoolVisitRequest(schoolPhone, schoolName, parentName, source) {
   const ts           = _timestamp();
   const normalizedTo = _normalizeZimPhone(schoolPhone);
+  const _t = await _trial(normalizedTo, schoolName);
+  if (_t) {
+    const _pref = String(source || "").split("preferred:")[1] || "";
+    if (await _t.m.routeLockedEnquiry({ school: _t.school, schoolPhone: normalizedTo, schoolLabelText: schoolName,
+        parentRaw: parentName, message: _pref.trim() ? `Visit request - preferred: ${_pref.trim()}` : "", enquiryType: "visit" })) return;
+    parentName = _t.m.maskFree(parentName); source = _t.m.maskDigits(source);
+  }
   try {
     await _sendTemplate(normalizedTo, "school_visit_request", [
       schoolName, parentName, source, ts
@@ -334,7 +374,13 @@ This is an automated alert from ZimQuote.`
 export async function notifySchoolPlaceEnquiry(schoolPhone, schoolName, parentName, grade, source) {
   const ts           = _timestamp();
   const normalizedTo = _normalizeZimPhone(schoolPhone);
-  const gradeText    = grade || "Not specified";
+  let gradeText      = grade || "Not specified";
+  const _t = await _trial(normalizedTo, schoolName);
+  if (_t) {
+    if (await _t.m.routeLockedEnquiry({ school: _t.school, schoolPhone: normalizedTo, schoolLabelText: schoolName,
+        parentRaw: parentName, message: "", enquiryType: "place", grade: String(grade || "").slice(0, 60) })) return;
+    parentName = _t.m.maskFree(parentName); gradeText = _t.m.maskDigits(gradeText);
+  }
   try {
     await _sendTemplate(normalizedTo, "school_place_enquiry", [
       schoolName, parentName, gradeText, source, ts

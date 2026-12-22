@@ -337,6 +337,18 @@ const schoolProfileSchema = new mongoose.Schema({
   applicationsAccess:   { type: String, enum: ["auto", "locked", "unlocked"], default: "auto" },
   applicationsLockedAt: { type: Date, default: null },
 
+  // ── Trial (admin-set; services/schoolApplicationLeads.js) ──────────────────
+  // A trial school is ACTIVE - it shows in search and school groups - but
+  // parent numbers are masked (profile views / Who Viewed Me), enquiries and
+  // applications open as a masked preview with a one-tap $100/year EcoCash
+  // unlock. The trial ends by itself when a paid subscription payment is
+  // recorded after trialStartedAt (EcoCash or a paid Manual Activation).
+  trialActive:    { type: Boolean, default: false },
+  trialStartedAt: { type: Date, default: null },
+  trialEndsAt:    { type: Date, default: null },
+  trialEndedAt:   { type: Date, default: null },
+  trialPrevActive:{ type: Boolean, default: null },   // listing state before the trial (restored on "End trial")
+
   // ── Subscription ──────────────────────────────────────────────────────────
   active:             { type: Boolean, default: false, index: true },
   verified:           { type: Boolean, default: false },
@@ -456,7 +468,7 @@ schoolProfileSchema.pre("save", function (next) {
 // its waiting applications are now open (services/schoolApplicationLeads.js).
 // Runs after the save, never blocks or fails it.
 // ─────────────────────────────────────────────────────────────────────────────
-const _ZQ_APP_FIELDS = ["active", "subscriptionEndsAt", "applicationsAccess"];
+const _ZQ_APP_FIELDS = ["active", "subscriptionEndsAt", "applicationsAccess", "trialActive"];
 function _zqQueueAppUnlock(id) {
   if (!id) return;
   setImmediate(() => {
@@ -469,7 +481,7 @@ schoolProfileSchema.pre("save", function (next) {
   try {
     this.$locals = this.$locals || {};
     this.$locals.zqAppCheck = !this.isNew && _ZQ_APP_FIELDS.some(f => this.isModified(f)) &&
-      this.active === true && this.applicationsAccess !== "locked";
+      this.active === true && this.applicationsAccess !== "locked" && this.trialActive !== true;
   } catch (_) {}
   next();
 });

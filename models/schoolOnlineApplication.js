@@ -25,8 +25,16 @@ const schoolOnlineApplicationSchema = new mongoose.Schema({
   branchName:  { type: String, default: "" },
   ref:         { type: String, default: "", index: true },
 
+  // ── What it is ─────────────────────────────────────────────────────────────
+  //  application - a student application (PDF on open)
+  //  enquiry     - a parent message / visit request / place enquiry
+  kind:        { type: String, enum: ["application", "enquiry"], default: "application", index: true },
+  enquiryType: { type: String, default: "" },        // message | visit | place (enquiries)
+  message:     { type: String, default: "", trim: true },
+  dedupeKey:   { type: String, default: "", index: true },
+
   // ── Student ────────────────────────────────────────────────────────────────
-  studentName:   { type: String, required: true, trim: true },
+  studentName:   { type: String, default: "", trim: true },
   grade:         { type: String, default: "", trim: true },
   intakeYear:    { type: String, default: "", trim: true },
   dob:           { type: String, default: "", trim: true },
@@ -43,7 +51,7 @@ const schoolOnlineApplicationSchema = new mongoose.Schema({
   notes:         { type: String, default: "", trim: true },
 
   // ── Origin ─────────────────────────────────────────────────────────────────
-  source:     { type: String, default: "admin_web" },          // admin_web | parent_web | whatsapp
+  source:     { type: String, default: "admin_web" },          // admin_web | parent_web | whatsapp | admin_activity
   createdBy:  { type: String, default: "admin" },
 
   // ── Access at the time it was sent (for admin reporting) ──────────────────

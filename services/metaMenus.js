@@ -1217,11 +1217,16 @@ export async function sendSchoolAccountMenu(to, schoolDoc) {
   const curriculumText  = (school.curriculum || []).map(c => c.toUpperCase()).join(" + ") || "Not set";
 
   // New online applications (services/schoolApplicationLeads.js) - shown on the Applications row
-  let _appNew = 0;
+  let _appNew = 0, _enqNew = 0, _trial = false;
   try {
     const SOA = (await import("../models/schoolOnlineApplication.js")).default;
-    _appNew = await SOA.countDocuments({ schoolId: school._id, status: "new" });
+    _appNew = await SOA.countDocuments({ schoolId: school._id, status: "new", kind: { $ne: "enquiry" } });
+    _enqNew = await SOA.countDocuments({ schoolId: school._id, status: "new", kind: "enquiry" });
+    const { isContactsLocked } = await import("./schoolApplicationLeads.js");
+    _trial = school.active && await isContactsLocked(school);
   } catch (_) {}
+  const _trialEnd = school.trialEndsAt
+    ? new Date(school.trialEndsAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
 
 if (!school.active) {
   // Inactive school - prompt activation
@@ -1247,15 +1252,16 @@ if (!school.active) {
  return sendList(
   to,
   `🏫 *${school.schoolName}*${verifiedBadge}\n` +
-  `${statusIcon} Active · ${tierLabel}\n` +
+  (_trial ? `🟢 Listed · 🔒 parents' numbers & messages hidden\n` : `${statusIcon} Active · ${tierLabel}\n`) +
   `📍 ${school.suburb || ""}, ${school.city}\n` +
   `📝 Admissions: ${admissionsLabel}\n` +
   `👀 ${school.monthlyViews || 0} views · 📬 ${school.inquiries || 0} enquiries this month\n` +
-  `🗓 Renews: ${renewDate}\n\n` +
+  (_trial ? `\n🔓 *Activate your school plan* to see every parent who viewed you, read enquiries and open applications - $100/year with EcoCash.\n\n` : `🗓 Renews: ${renewDate}\n\n`) +
   `_Type *menu* any time to come back here._`,
   [
+    ...(_trial ? [{ id: `sapp_pkg_${school._id}`, title: "🔓 Activate Plan", description: "$100/year · open numbers, enquiries & applications" }] : []),
     // Daily work first: parents waiting for a reply, then applications.
-    { id: "school_enquiries",     title: "📬 Enquiries",         description: "Parent questions, tours & place requests" },
+    { id: "school_enquiries",     title: "📬 Enquiries",         description: _enqNew ? `🆕 ${_enqNew} waiting - tap to view` : "Parent questions, tours & place requests" },
     { id: "school_applications",  title: "📝 Applications",      description: _appNew ? `🆕 ${_appNew} new - tap to view` : "Parents who applied - call them back" },
     { id: "school_contacts",      title: "👀 Who Viewed Me",     description: "Parents who opened your profile" },
     { id: "school_toggle_admissions",
@@ -1265,7 +1271,7 @@ if (!school.active) {
     { id: "school_my_fees",       title: "💵 Update Fees",       description: "Term fees parents see" },
     { id: "school_my_profile",    title: "📋 Profile & Details", description: "What parents see about you" },
     { id: "school_more_options",  title: "⚙️ Settings",          description: "Facilities, brochure, link, email, plan" },
-    { id: "school_marketplace",   title: "🛍️ Buy Supplies",      description: "Uniforms, stationery, books, services" },
+    ...(_trial ? [] : [{ id: "school_marketplace",   title: "🛍️ Buy Supplies",      description: "Uniforms, stationery, books, services" }]),
     { id: "main_menu_back",       title: "⬅ Main Menu" }
   ]
 );

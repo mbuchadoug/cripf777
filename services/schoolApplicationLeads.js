@@ -1,50 +1,47 @@
 // services/schoolApplicationLeads.js
 // ═════════════════════════════════════════════════════════════════════════════
-// ONLINE APPLICATIONS FOR SCHOOLS - "pending applicant" alerts with a soft unlock
+// SCHOOL TRIALS + ONLINE APPLICATIONS & ENQUIRIES (preview + EcoCash unlock)
 //
-// Flow
-//   1. Admin fills an application for a parent at /zq-admin/school-applications/new
-//      (routes/schoolApplicationsAdmin.js) → createSchoolApplication()
-//   2. Every school number (primary + notification contacts + branch contacts +
-//      application-form notify phone) is told "📝 New application received":
-//        • in the 24h window → interactive card  [📄 View Application] [📋 All Applications]
-//        • outside the window → template ZQ_SCHOOL_APP_TEMPLATE (default
-//          "school_new_application") with a "View Application" quick-reply button
-//        • template not approved yet → the approved "school_new_lead" template, and
-//          the button card is delivered automatically the moment they reply
-//   3. The school taps View Application → openApplication()
-//        • fully activated ($100/year)  → full application + parent number +
-//          WhatsApp link + PDF download
-//        • trial / not activated / expired → masked preview (names, number, email
-//          masked) + [🔓 Open with EcoCash] which runs the existing $100/year
-//          EcoCash activation (school_plan_basic_annual in schoolRegistration.js)
-//   4. Once the EcoCash payment is confirmed, the school gets "🎉 Your applications
-//      are open" with a button to the waiting applications (schoolProfile hook →
-//      announceUnlockedApplications()).
+// TRIAL SCHOOLS (admin ticks "Trial" - routes/schoolAdmin.js / schoolApplicationsAdmin.js)
+//   • ACTIVE: show in school search and school groups like any listing
+//   • Profile views / Who Viewed Me → parent names + numbers MASKED
+//   • Enquiries (parent messages, visit requests, place enquiries, admin
+//     enquiries) → stored as an "enquiry" lead; the school is told a message is
+//     waiting and sees a masked preview when it taps View Enquiry
+//   • Applications (admin-made, WhatsApp form, web form) → "application" lead;
+//     masked preview on open, no PDF / email until activated
+//   • Every preview carries [🔓 Open with EcoCash] → the existing $100/year
+//     EcoCash activation (school_plan_basic_annual in schoolRegistration.js)
+//   • Payment confirmed → trial ends by itself, the school is told "🎉 your
+//     enquiries & applications are open" and everything opens in full
 //
-// Access (schoolAppAccess) - SchoolProfile.applicationsAccess:
-//   "auto"     (default) open when the listing is active and not expired
-//   "locked"   trial: preview only. Auto-switches back to "auto" as soon as a paid
-//              subscription payment (≥ ZQ_SCHOOL_APP_MIN_PAID, default $50) is
-//              recorded after the lock (EcoCash or admin manual activation)
-//   "unlocked" always open (admin override)
-//   One application can also be sent "open" to a locked school (forceOpen).
+// Access (schoolAppAccess):
+//   applicationsAccess "unlocked"  → always open (admin override)
+//   trialActive / "locked"         → TRIAL (preview) until a paid payment
+//                                    ≥ ZQ_SCHOOL_APP_MIN_PAID ($50) is recorded
+//                                    after the trial started
+//   otherwise ("auto")             → open when active & not expired
+//   A single lead can be sent open with forceOpen (admin "free sample").
+//
+// Only TRIAL schools get the masked enquiry / profile-view behaviour - paid and
+// inactive schools keep their existing alerts exactly as before.
 //
 // Never throws into the chatbot - every public entry point catches its errors.
 // ═════════════════════════════════════════════════════════════════════════════
 import axios from "axios";
-import mongoose from "mongoose";
 import { sendText, sendButtons, sendList, sendDocument } from "./metaSender.js";
 
 const GRAPH_API_VERSION = "v24.0";
 const PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID || process.env.PHONE_NUMBER_ID;
 const ACCESS_TOKEN    = process.env.META_ACCESS_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN;
 
-export const APP_TEMPLATE  = String(process.env.ZQ_SCHOOL_APP_TEMPLATE || "school_new_application").trim();
-export const UNLOCK_PRICE  = 100;
+export const APP_TEMPLATE = String(process.env.ZQ_SCHOOL_APP_TEMPLATE || "school_new_application").trim();
+export const ENQ_TEMPLATE = String(process.env.ZQ_SCHOOL_ENQ_TEMPLATE || "school_enquiry_waiting").trim();
+export const VIEW_TEMPLATE = String(process.env.ZQ_SCHOOL_VIEW_TEMPLATE || "school_view_activate").trim();
+export const UNLOCK_PRICE = 100;
 const MIN_PAID   = Number(process.env.ZQ_SCHOOL_APP_MIN_PAID) || 50;
 const WINDOW_MS  = 23 * 3600 * 1000;
-const PLAN_BTN   = "school_plan_basic_annual";        // existing $100/year EcoCash flow
+const PAY_TTL_MS = 20 * 60 * 1000;                    // "enter your EcoCash number" stays open 20 min
 
 // ── Lazy models (no import cycles with models/schoolProfile.js hooks) ─────────
 async function _SOA()    { return (await import("../models/schoolOnlineApplication.js")).default; }
@@ -94,6 +91,23 @@ export function maskEmail(e = "") {
   if (at < 1) return s ? "****" : "-";
   return s[0] + "****" + s.slice(at);
 }
+/** Mask only phone numbers inside free text. */
+export function maskDigits(s = "") {
+  const str = String(s ?? "");
+  if (/\*{2,}|XX/.test(str)) return str;          // already masked
+  return str.replace(/\+?\d[\d\s-]{7,}\d/g, m => maskPhone(m));
+}
+/** "Rudo Moyo (0771234567)" → "R*** M*** (077 *** **67)" - names and numbers. */
+export function maskFree(s = "") {
+  const str = String(s ?? "");
+  if (!str.trim() || /\*{2,}|XX/.test(str)) return str;
+  return maskDigits(str).replace(/[A-Za-z][A-Za-z'.-]*/g, w => w[0].toUpperCase() + "*".repeat(Math.min(6, Math.max(2, w.length - 1))));
+}
+/** First phone number found in a string ("Rudo (0771234567)" → "263771234567"). */
+export function phoneIn(s = "") {
+  const m = String(s || "").match(/\+?\d[\d\s-]{7,}\d/);
+  return m ? normZw(m[0]) : "";
+}
 export function fmtWhen(d) {
   if (!d) return "-";
   return new Date(d).toLocaleString("en-GB", {
@@ -110,6 +124,18 @@ function _cut(s, n) { s = String(s || ""); return s.length > n ? s.slice(0, n - 
 function _gradeLine(lead) {
   return [lead.grade || "", lead.intakeYear ? `${lead.intakeYear} intake` : ""].filter(Boolean).join(" · ") || "Not stated";
 }
+const ENQ_LABEL = { message: "Parent message", visit: "School visit request", place: "Place enquiry", admin: "Parent enquiry" };
+function _aboutLine(lead) {
+  if (lead.kind !== "enquiry") return _gradeLine(lead);
+  const base = ENQ_LABEL[lead.enquiryType] || "Parent enquiry";
+  return lead.grade ? `${base} · ${lead.grade}` : base;
+}
+const _isEnq = lead => lead?.kind === "enquiry";
+const _noun  = lead => _isEnq(lead) ? "enquiry" : "application";
+const _Noun  = lead => _isEnq(lead) ? "Enquiry" : "Application";
+const _icon  = lead => _isEnq(lead) ? "💬" : "📄";
+const _wordCount = s => String(s || "").trim().split(/\s+/).filter(Boolean).length;
+
 export function schoolLabel(school, lead) {
   const b = lead?.branchName || "";
   return b ? `${school?.schoolName || lead?.schoolName || "School"} - ${b}` : (school?.schoolName || lead?.schoolName || "School");
@@ -149,7 +175,7 @@ async function _sendTemplate(to, name, vars = [], payloads = []) {
 function _errText(e) { return String(e?.response?.data?.error?.message || e?.message || e).slice(0, 200); }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// Access rules
+// Access rules + trial
 // ═════════════════════════════════════════════════════════════════════════════
 const REASON_LABEL = {
   override: "Unlocked by admin",
@@ -175,28 +201,39 @@ async function _paidAfter(school, since) {
   } catch (_) { return false; }
 }
 
+export function isTrialSchool(school) {
+  return !!school && school.applicationsAccess !== "unlocked" &&
+    (school.trialActive === true || school.applicationsAccess === "locked");
+}
+
 /**
- * Can this school open applications right now?
- * @returns {Promise<{unlocked:boolean, reason:string, label:string, mode:string}>}
+ * Can this school open enquiries / applications right now?
+ * @returns {Promise<{unlocked:boolean, reason:string, label:string, mode:string, trial:boolean}>}
  */
 export async function schoolAppAccess(school) {
-  const mode = ["locked", "unlocked"].includes(school?.applicationsAccess) ? school.applicationsAccess : "auto";
-  const out = (unlocked, reason) => ({ unlocked, reason, label: REASON_LABEL[reason] || reason, mode });
+  const mode = school?.applicationsAccess === "unlocked" ? "unlocked"
+             : isTrialSchool(school) ? "locked" : "auto";
+  const out = (unlocked, reason) => ({ unlocked, reason, label: REASON_LABEL[reason] || reason, mode, trial: reason === "trial" });
   if (!school) return out(false, "inactive");
   if (mode === "unlocked") return out(true, "override");
 
   const expired = school.subscriptionEndsAt && new Date(school.subscriptionEndsAt).getTime() < Date.now();
 
   if (mode === "locked") {
-    // A real payment recorded after the lock (EcoCash or admin "paid") opens it
-    // again and hands control back to the normal rule.
-    if (school.active && !expired && await _paidAfter(school, school.applicationsLockedAt)) {
+    // A real payment recorded after the trial started (EcoCash $100/year, or a
+    // paid Manual Activation) ends the trial and opens everything.
+    const since = school.trialStartedAt || school.applicationsLockedAt;
+    if (school.active && await _paidAfter(school, since)) {
       try {
         const School = await _School();
-        await School.updateOne({ _id: school._id, applicationsAccess: "locked" }, { $set: { applicationsAccess: "auto" } });
+        await School.updateOne({ _id: school._id },
+          { $set: { applicationsAccess: "auto", trialActive: false, trialEndedAt: new Date() } });
       } catch (_) {}
       return out(true, "paid");
     }
+    // An admin trial stays a trial (masked) for as long as the admin leaves it on,
+    // whatever the old subscription date says.
+    if (school.trialActive === true && school.active) return out(false, "trial");
     return out(false, school.active ? (expired ? "expired" : "trial") : "inactive");
   }
 
@@ -205,30 +242,154 @@ export async function schoolAppAccess(school) {
   return out(true, "active");
 }
 
+/** True when parent numbers / enquiries must be masked for this school (trial only). */
+export async function isContactsLocked(school) {
+  if (!isTrialSchool(school)) return false;
+  const acc = await schoolAppAccess(school);
+  return !acc.unlocked && acc.reason === "trial";
+}
+
 /** Default for the admin form: should a new application to this school be locked? */
 export async function suggestLock(school) {
   if (!school) return true;
-  if (school.applicationsAccess === "locked")   return true;
   if (school.applicationsAccess === "unlocked") return false;
+  if (isTrialSchool(school)) return true;
   if (!school.active) return true;
   const yearAgo = new Date(Date.now() - 400 * 24 * 3600 * 1000);
   return !(await _paidAfter(school, yearAgo));
 }
 
-/** Set a school's access mode (admin). */
-export async function setSchoolAppAccess(schoolId, mode) {
+/**
+ * Put a school on trial. Activates the listing (searchable) for `days`
+ * (unless activate === false - then only the lock is applied).
+ */
+export async function startSchoolTrial(schoolId, { days = 0, activate = true } = {}) {
+  // SILENT: nothing is sent to the school. They notice the trial only through
+  // masked numbers / previews - each with an Activate button.
+  // days = 0 → open-ended: stays on trial until the admin ends it (or they pay).
   const School = await _School();
+  const school = await School.findById(schoolId).lean();
+  if (!school) throw new Error("School not found.");
+  const now = new Date();
+  const d = Math.max(0, Math.min(366, Number(days) || 0));
+  const set = {
+    trialActive: true, trialStartedAt: now, trialEndedAt: null,
+    applicationsAccess: "locked", applicationsLockedAt: now,
+    trialEndsAt: d ? new Date(now.getTime() + d * 86400000) : null
+  };
+  if (!isTrialSchool(school)) set.trialPrevActive = !!school.active;
+  if (activate) {
+    set.active = true;
+    if (d) {
+      const cur = school.subscriptionEndsAt ? new Date(school.subscriptionEndsAt) : null;
+      if (!cur || cur < set.trialEndsAt) set.subscriptionEndsAt = set.trialEndsAt;
+    }
+    if (!school.tier) set.tier = "basic";
+  }
+  await School.updateOne({ _id: school._id }, { $set: set });
+  _activity({
+    type: "view", kind: "school_trial", phone: school.phone,
+    title: `🧪 ${school.schoolName} put on trial`,
+    detail: `${d ? d + " days" : "until you end it"} · ${activate ? "listed & searchable · " : ""}contacts masked until $${UNLOCK_PRICE} activation (school not notified)`,
+    subject: `trial:${school._id}:${now.getTime()}`, link: `/zq-admin/schools/${school._id}`, skipWhatsApp: true
+  });
+  return { ...school, ...set };
+}
+
+/** Extend a running trial (listing stays live longer). */
+export async function extendSchoolTrial(schoolId, days = 14) {
+  const School = await _School();
+  const school = await School.findById(schoolId).lean();
+  if (!school) throw new Error("School not found.");
+  const d = Math.max(1, Math.min(366, Number(days) || 14));
+  const base = Math.max(Date.now(), new Date(school.trialEndsAt || Date.now()).getTime());
+  const ends = new Date(base + d * 86400000);
+  const cur = school.subscriptionEndsAt ? new Date(school.subscriptionEndsAt) : null;
+  await School.updateOne({ _id: school._id }, { $set: { trialEndsAt: ends, active: true, ...(!cur || cur < ends ? { subscriptionEndsAt: ends } : {}) } });
+  return ends;
+}
+
+/**
+ * End a trial. SILENT by default (no WhatsApp to the school).
+ *   mode "revert" → back to how the listing was before the trial (default)
+ *   mode "unlock" → keep listed and open everything (a gift, no payment)
+ *   mode "hide"   → take the listing out of search
+ * (legacy { deactivate: true } = "hide")
+ */
+export async function endSchoolTrial(schoolId, { mode = "", deactivate = false, silent = true } = {}) {
+  const School = await _School();
+  const SOA = await _SOA();
+  const school = await School.findById(schoolId).lean();
+  if (!school) throw new Error("School not found.");
+  const m = deactivate ? "hide" : (["revert", "unlock", "hide"].includes(mode) ? mode : "revert");
+  const now = new Date();
+  const set = { trialActive: false, trialEndedAt: now, trialPrevActive: null,
+    applicationsAccess: m === "unlock" ? "unlocked" : "auto" };
+  if (m === "hide") set.active = false;
+  if (m === "revert") set.active = school.trialPrevActive === true;
+  // Silent: leads held during the trial are not announced as "now open"
+  if (silent) await SOA.updateMany({ schoolId: school._id, unlockAnnouncedAt: null }, { $set: { unlockAnnouncedAt: now } });
+  await School.updateOne({ _id: school._id }, { $set: set });
+  clearLockCache();
+  if (!silent && m === "unlock") scheduleUnlockAnnouncement(schoolId, [3000, 60000]);
+  _activity({
+    type: "view", kind: "school_trial_end", phone: school.phone,
+    title: `🧪 Trial ended for ${school.schoolName}`,
+    detail: m === "unlock" ? "full access given (no payment)" : m === "hide" ? "listing hidden" : `back to ${set.active ? "listed" : "not listed"}`,
+    subject: `trialend:${school._id}:${now.getTime()}`, link: `/zq-admin/schools/${school._id}`, skipWhatsApp: true
+  });
+  return { mode: m, active: set.active ?? school.active };
+}
+
+/** Set a school's access mode (admin): auto | locked (trial, listing unchanged) | unlocked. */
+export async function setSchoolAppAccess(schoolId, mode) {
   const m = ["auto", "locked", "unlocked"].includes(mode) ? mode : "auto";
-  const set = { applicationsAccess: m };
-  if (m === "locked") set.applicationsLockedAt = new Date();
-  await School.updateOne({ _id: schoolId }, { $set: set });
-  if (m !== "locked") scheduleUnlockAnnouncement(schoolId, [3000]);
+  if (m === "locked") { await startSchoolTrial(schoolId, { activate: false }); return m; }
+  const School = await _School();
+  await School.updateOne({ _id: schoolId }, { $set: { applicationsAccess: m, trialActive: false, trialEndedAt: new Date() } });
+  scheduleUnlockAnnouncement(schoolId, [3000]);
   return m;
 }
 
 async function _canOpen(lead, school) {
-  if (lead?.forceOpen) return { unlocked: true, reason: "override", label: "Sent open by admin", mode: "lead" };
+  if (lead?.forceOpen) return { unlocked: true, reason: "override", label: "Sent open by admin", mode: "lead", trial: false };
   return schoolAppAccess(school);
+}
+
+// ── For services/schoolNotifications.js: which school owns this alert number? ─
+const _lockCache = new Map();
+export async function lockForNotifyPhone(schoolPhone, label = "") {
+  try {
+    const me = normZw(schoolPhone);
+    if (!me) return { locked: false, school: null };
+    const key = `${me}|${label}`;
+    const hit = _lockCache.get(key);
+    if (hit && Date.now() - hit.at < 30000) return hit.v;
+    const School = await _School();
+    const v = _variants(me);
+    const cands = await School.find({
+      $or: [{ phone: { $in: v } }, { notificationContacts: { $in: v } },
+            { "branches.contactPhone": { $in: v } }, { "branches.notificationContacts": { $in: v } }]
+    }).limit(10).lean();
+    const lbl = String(label || "").toLowerCase();
+    const school = cands.find(s => lbl && lbl.startsWith(String(s.schoolName || "").toLowerCase()))
+                || cands.find(s => normZw(s.phone) === me) || cands[0] || null;
+    const res = { locked: school ? await isContactsLocked(school) : false, school };
+    _lockCache.set(key, { at: Date.now(), v: res });
+    if (_lockCache.size > 2000) _lockCache.clear();
+    return res;
+  } catch (_) { return { locked: false, school: null }; }
+}
+export function clearLockCache() { _lockCache.clear(); }
+
+function _branchFromLabel(school, label = "") {
+  const name = String(school?.schoolName || "");
+  const l = String(label || "");
+  let b = "";
+  if (name && l.startsWith(name + " - ")) b = l.slice(name.length + 3);
+  else if (name && l.startsWith(name + " (") && l.endsWith(")")) b = l.slice(name.length + 2, -1);
+  if (!b) return null;
+  return (school.branches || []).find(x => x && x.name === b) || null;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -276,32 +437,33 @@ async function _schoolsForPhone(from) {
 // ═════════════════════════════════════════════════════════════════════════════
 // Create + notify
 // ═════════════════════════════════════════════════════════════════════════════
-function _makeRef(id) { return "APP-" + String(id).slice(-5).toUpperCase(); }
+function _makeRef(id, kind) { return (kind === "enquiry" ? "ENQ-" : "APP-") + String(id).slice(-5).toUpperCase(); }
 
 /**
- * Create an application for a school and alert the school.
- * @param {object} data   student/parent fields + schoolId (+ branchId)
- * @param {object} opts   { lock: true|false|"auto", forceOpen, notify=true, confirmParent=false }
+ * Create an application OR enquiry for a school and alert the school.
+ * @param {object} data   { schoolId, branchId, kind, enquiryType, message, student/parent fields }
+ * @param {object} opts   { lock: true|false, forceOpen, notify=true, confirmParent=false }
  * @returns {{ lead, notify, access }}
  */
 export async function createSchoolApplication(data = {}, opts = {}) {
   const School = await _School();
   const SOA = await _SOA();
   if (!_isId(data.schoolId)) throw new Error("Choose a school.");
-  const school = await School.findById(data.schoolId).lean();
+  let school = await School.findById(data.schoolId).lean();
   if (!school) throw new Error("School not found.");
+  const kind = data.kind === "enquiry" ? "enquiry" : "application";
   const studentName = String(data.studentName || "").trim();
-  if (studentName.length < 2) throw new Error("Student name is required.");
+  const message = String(data.message || "").trim();
+  if (kind === "application" && studentName.length < 2) throw new Error("Student name is required.");
+  if (kind === "enquiry" && message.length < 3) throw new Error("Type the parent's enquiry message.");
   const parentPhone = normZw(data.parentPhone);
   if (data.parentPhone && parentPhone.length < 11) throw new Error("Parent phone number looks wrong - use 0771234567 or 263771234567.");
 
   const branch = data.branchId ? (school.branches || []).find(b => String(b.id) === String(data.branchId)) : null;
 
-  // Trial lock: lock the school (if not already) so the preview + unlock shows
-  if (opts.lock === true && school.applicationsAccess !== "locked") {
-    await School.updateOne({ _id: school._id }, { $set: { applicationsAccess: "locked", applicationsLockedAt: new Date() } });
-    school.applicationsAccess = "locked";
-    school.applicationsLockedAt = new Date();
+  // Trial lock requested: put the school on trial (listing unchanged)
+  if (opts.lock === true && !isTrialSchool(school)) {
+    school = await startSchoolTrial(school._id, { activate: false });
   }
 
   const clip = (v, n = 200) => String(v || "").trim().slice(0, n);
@@ -310,6 +472,10 @@ export async function createSchoolApplication(data = {}, opts = {}) {
     schoolName: school.schoolName,
     branchId: branch ? String(branch.id) : "",
     branchName: branch ? branch.name : "",
+    kind,
+    enquiryType: kind === "enquiry" ? (ENQ_LABEL[data.enquiryType] ? data.enquiryType : "message") : "",
+    message: clip(message, 1500),
+    dedupeKey: clip(data.dedupeKey, 200),
     studentName: clip(studentName, 120),
     grade: clip(data.grade, 60),
     intakeYear: clip(data.intakeYear, 30),
@@ -327,7 +493,7 @@ export async function createSchoolApplication(data = {}, opts = {}) {
     createdBy: data.createdBy || "admin",
     forceOpen: opts.forceOpen === true
   });
-  lead.ref = _makeRef(lead._id);
+  lead.ref = _makeRef(lead._id, kind);
   const access = await _canOpen(lead, school);
   lead.lockedAtSend = !access.unlocked;
   await lead.save();
@@ -339,8 +505,8 @@ export async function createSchoolApplication(data = {}, opts = {}) {
     try {
       if (await _inWindow(parentPhone)) {
         await sendText(parentPhone,
-          `✅ *Application sent - ${schoolLabel(school, lead)}*\n\n` +
-          `👤 ${lead.studentName}${lead.grade ? ` · ${lead.grade}` : ""}\n🔖 Ref: ${lead.ref}\n\n` +
+          `✅ *${kind === "enquiry" ? "Enquiry" : "Application"} sent - ${schoolLabel(school, lead)}*\n\n` +
+          (studentName ? `👤 ${lead.studentName}${lead.grade ? ` · ${lead.grade}` : ""}\n` : "") + `🔖 Ref: ${lead.ref}\n\n` +
           `The school has been notified and will contact you on this number. Type *menu* for more schools.`);
         notify.parent = "sent";
       } else notify.parent = "outside 24h window - not sent";
@@ -349,7 +515,15 @@ export async function createSchoolApplication(data = {}, opts = {}) {
   return { lead: lead.toObject(), notify, access };
 }
 
-function _newAppCardText(school, lead) {
+function _newCardText(school, lead) {
+  if (_isEnq(lead)) {
+    return `💬 *New parent enquiry*\n\n` +
+      `🏫 ${schoolLabel(school, lead)}\n` +
+      `📝 ${_aboutLine(lead)}\n` +
+      `🔖 Ref: ${lead.ref}\n` +
+      `📅 ${fmtWhen(lead.createdAt)}\n\n` +
+      `A parent has sent your school a message through ZimQuote. Tap *View Enquiry* to read it.`;
+  }
   return `📝 *New application received*\n\n` +
     `🏫 ${schoolLabel(school, lead)}\n` +
     `🎓 ${_gradeLine(lead)}\n` +
@@ -357,75 +531,98 @@ function _newAppCardText(school, lead) {
     `📅 ${fmtWhen(lead.createdAt)}\n\n` +
     `A parent has applied to your school through ZimQuote. Tap *View Application* to open it.`;
 }
-const _cardButtons = id => [
-  { id: `sapp_open_${id}`, title: "📄 View Application" },
-  { id: "sapp_list",       title: "📋 All Applications" }
+const _cardButtons = lead => [
+  { id: `sapp_open_${lead._id}`, title: _isEnq(lead) ? "💬 View Enquiry" : "📄 View Application" },
+  { id: _isEnq(lead) ? "sapp_list_enq" : "sapp_list", title: _isEnq(lead) ? "📋 All Enquiries" : "📋 All Applications" }
 ];
 
+/** Alert ONE school number about a lead. Returns { ok, channel, error, pending }. */
+async function _notifyLeadToPhone(lead, school, phone) {
+  const label = schoolLabel(school, lead);
+  const ts = fmtWhen(lead.createdAt);
+  const enq = _isEnq(lead);
+  let ok = false, channel = "", error = "", pending = false;
+  // 1) Inside the window - interactive card with buttons
+  if (await _inWindow(phone)) {
+    try { await sendButtons(phone, { text: _newCardText(school, lead), buttons: _cardButtons(lead) }); ok = true; channel = "card"; }
+    catch (e) { error = _errText(e); }
+  }
+  // 2) Template with a View button (delivers any time)
+  const tpl = enq ? ENQ_TEMPLATE : APP_TEMPLATE;
+  if (!ok && tpl) {
+    try { await _sendTemplate(phone, tpl, [label, _aboutLine(lead), lead.ref, ts], [`sapp_open_${lead._id}`]); ok = true; channel = "template"; }
+    catch (e) { error = `${tpl}: ${_errText(e)}`; }
+  }
+  // 3) Approved fallback templates - the button card follows on their next message
+  if (!ok && enq) {
+    try {
+      await _sendTemplate(phone, "school_new_enquiry", [label, lead.parentPhone ? maskPhone(lead.parentPhone) : "A parent",
+        `${_aboutLine(lead)} waiting - reply here to read it (Ref ${lead.ref})`, ts]);
+      ok = true; channel = "enquiry_template"; pending = true;
+    } catch (e) { error += ` | school_new_enquiry: ${_errText(e)}`; }
+  }
+  if (!ok) {
+    try {
+      await _sendTemplate(phone, "school_new_lead", [label, enq ? "A parent" : "Online applicant",
+        enq ? `${_aboutLine(lead)} (Ref ${lead.ref})` : `New online application (Ref ${lead.ref})`,
+        enq ? "ZimQuote enquiry" : "ZimQuote online application", ts]);
+      ok = true; channel = "lead_template"; pending = true;
+    } catch (e) { error += ` | school_new_lead: ${_errText(e)}`; }
+  }
+  // 4) Last resort - plain text (only lands inside the window)
+  if (!ok) {
+    try {
+      await sendText(phone, _newCardText(school, lead) + `\n\nReply *${enq ? "enquiries" : "applications"}* to see it.`);
+      ok = true; channel = "text"; pending = true;
+    } catch (e) { error += ` | text: ${_errText(e)}`; }
+  }
+  console.log(`[SCHOOL LEAD] ${lead.ref} → ${phone}: ${ok ? channel : "FAILED " + error}`);
+  return { ok, channel, error: ok ? "" : error.slice(0, 300), pending };
+}
+
+async function _recordNotify(leadId, results) {
+  const SOA = await _SOA();
+  const phones = results.map(r => r.phone);
+  const pending = results.filter(r => r.ok && r.pending).map(r => r.phone);
+  await SOA.updateOne({ _id: leadId }, {
+    $set: { notifiedAt: new Date() },
+    $addToSet: { notifiedPhones: { $each: phones }, ...(pending.length ? { pendingCardPhones: { $each: pending } } : {}) },
+    $push: { notifyLog: { $each: results.map(r => ({ phone: r.phone, channel: r.ok ? r.channel : "failed", ok: r.ok, error: r.error || "", at: new Date() })), $slice: -60 } }
+  });
+}
+
 /**
- * Tell every school number about an application (template-first outside the
- * 24h window). Safe to call again ("Resend" in admin).
+ * Tell every school number about a lead (template-first outside the 24h
+ * window). Safe to call again ("Resend" in admin).
  */
 export async function notifySchoolOfApplication(leadId) {
   const SOA = await _SOA();
   const School = await _School();
-  const lead = await SOA.findById(leadId);
-  if (!lead) return { sent: [], failed: [{ phone: "-", error: "application not found" }] };
+  const lead = await SOA.findById(leadId).lean();
+  if (!lead) return { sent: [], failed: [{ phone: "-", error: "not found" }] };
   const school = await School.findById(lead.schoolId).lean();
   if (!school) return { sent: [], failed: [{ phone: "-", error: "school not found" }] };
 
   const phones = schoolNotifyPhones(school, lead.branchId);
-  const label = schoolLabel(school, lead);
-  const ts = fmtWhen(lead.createdAt);
-  const log = [], pending = [], sent = [], failed = [];
+  const results = [];
+  for (const phone of phones) results.push({ phone, ...(await _notifyLeadToPhone(lead, school, phone)) });
 
-  for (const phone of phones) {
-    let ok = false, channel = "", error = "";
-    // 1) Inside the window - interactive card with buttons
-    if (await _inWindow(phone)) {
-      try { await sendButtons(phone, { text: _newAppCardText(school, lead), buttons: _cardButtons(lead._id) }); ok = true; channel = "card"; }
-      catch (e) { error = _errText(e); }
-    }
-    // 2) Template with a "View Application" button (delivers any time)
-    if (!ok && APP_TEMPLATE) {
-      try { await _sendTemplate(phone, APP_TEMPLATE, [label, _gradeLine(lead), lead.ref, ts], [`sapp_open_${lead._id}`]); ok = true; channel = "template"; }
-      catch (e) { error = `${APP_TEMPLATE}: ${_errText(e)}`; }
-    }
-    // 3) Approved fallback template - the button card follows on their next message
-    if (!ok) {
-      try {
-        await _sendTemplate(phone, "school_new_lead", [label, "Online applicant", `New online application (Ref ${lead.ref})`, "ZimQuote online application", ts]);
-        ok = true; channel = "lead_template"; pending.push(phone);
-      } catch (e) { error += ` | school_new_lead: ${_errText(e)}`; }
-    }
-    // 4) Last resort - plain text (only lands inside the window)
-    if (!ok) {
-      try {
-        await sendText(phone, _newAppCardText(school, lead) + `\n\nReply *applications* to see it.`);
-        ok = true; channel = "text"; pending.push(phone);
-      } catch (e) { error += ` | text: ${_errText(e)}`; }
-    }
-    log.push({ phone, channel: ok ? channel : "failed", ok, error: ok ? "" : error.slice(0, 300), at: new Date() });
-    (ok ? sent : failed).push(ok ? { phone, channel } : { phone, error });
-    console.log(`[SCHOOL APP] ${lead.ref} → ${phone}: ${ok ? channel : "FAILED " + error}`);
-  }
-
-  // Email: full details only when the school can open it
+  // Email: full application details only when the school can open it
   try {
     const access = await _canOpen(lead, school);
-    if (access.unlocked && (school.applicationForm?.notifyEmail || school.email)) {
+    if (!_isEnq(lead) && access.unlocked && (school.applicationForm?.notifyEmail || school.email)) {
       const { emailApplicationToSchool } = await import("./schoolApplicationForm.js");
-      await emailApplicationToSchool({ school, data: _emailData(lead), applicantPhone: lead.parentPhone || "" });
-      log.push({ phone: school.applicationForm?.notifyEmail || school.email, channel: "email", ok: true, at: new Date() });
+      await emailApplicationToSchool({ school, data: _emailData(lead), applicantPhone: lead.parentPhone || "", _fromLeads: true });
+      results.push({ phone: school.applicationForm?.notifyEmail || school.email, ok: true, channel: "email" });
     }
-  } catch (e) { console.warn("[SCHOOL APP] email:", e.message); }
+  } catch (e) { console.warn("[SCHOOL LEAD] email:", e.message); }
 
-  await SOA.updateOne({ _id: lead._id }, {
-    $set: { notifiedAt: new Date() },
-    $addToSet: { notifiedPhones: { $each: phones }, ...(pending.length ? { pendingCardPhones: { $each: pending } } : {}) },
-    $push: { notifyLog: { $each: log, $slice: -60 } }
-  });
-  return { sent, failed, phones };
+  await _recordNotify(lead._id, results.filter(r => r.channel !== "email" || r.ok));
+  return {
+    sent: results.filter(r => r.ok && r.channel !== "email").map(r => ({ phone: r.phone, channel: r.channel })),
+    failed: results.filter(r => !r.ok).map(r => ({ phone: r.phone, error: r.error })),
+    phones
+  };
 }
 
 function _emailData(lead) {
@@ -441,55 +638,145 @@ function _emailData(lead) {
   };
 }
 
+// ── Organic traffic to TRIAL schools ─────────────────────────────────────────
+// One lead per enquiry even though schoolNotifications calls once per number.
+const _onceMap = new Map();
+function _once(key, fn) {
+  const now = Date.now();
+  for (const [k, v] of _onceMap) if (now - v.at > 10 * 60 * 1000) _onceMap.delete(k);
+  const hit = _onceMap.get(key);
+  if (hit) return hit.p;
+  const p = fn().catch(e => { _onceMap.delete(key); throw e; });
+  _onceMap.set(key, { at: now, p });
+  return p;
+}
+
+/**
+ * A parent enquiry / visit request / place enquiry for a TRIAL school, coming
+ * through services/schoolNotifications.js (called per school number). Creates
+ * (once) an enquiry lead and alerts THIS number with the View Enquiry card.
+ */
+export async function routeLockedEnquiry({ school, schoolPhone, schoolLabelText = "", parentRaw = "", message = "", enquiryType = "message", grade = "" }) {
+  try {
+    const SOA = await _SOA();
+    const parentPhone = phoneIn(parentRaw);
+    const parentName = String(parentRaw || "").replace(/\(.*?\)/g, "").replace(/\+?\d[\d\s-]{7,}\d/g, "").trim();
+    const branch = _branchFromLabel(school, schoolLabelText);
+    const key = `${school._id}|${enquiryType}|${parentPhone || parentName}|${String(message).slice(0, 120)}|${grade}`;
+    const lead = await _once(key, async () => {
+      const recent = await SOA.findOne({ schoolId: school._id, kind: "enquiry", dedupeKey: key,
+        createdAt: { $gt: new Date(Date.now() - 10 * 60 * 1000) } }).lean();
+      if (recent) return recent;
+      const r = await createSchoolApplication({
+        schoolId: school._id, branchId: branch ? branch.id : "", kind: "enquiry", enquiryType,
+        message: message || (enquiryType === "visit" ? "Would like to visit the school." : enquiryType === "place" ? `Asking about a place${grade ? " in " + grade : ""}.` : "Parent enquiry"),
+        grade, parentName: parentName.slice(0, 80), parentPhone: parentPhone && parentPhone.length >= 11 ? parentPhone : "",
+        source: "whatsapp", createdBy: "parent", dedupeKey: key
+      }, { notify: false });
+      return r.lead;
+    });
+    const res = await _notifyLeadToPhone(lead, school, normZw(schoolPhone));
+    await _recordNotify(lead._id, [{ phone: normZw(schoolPhone), ...res }]);
+    _activity({
+      type: "quote", kind: "school_trial_enquiry", phone: parentPhone || "",
+      title: `💬 Enquiry for trial school ${school.schoolName}`,
+      detail: `${lead.ref} · ${_aboutLine(lead)} · held behind the $${UNLOCK_PRICE} activation`,
+      subject: `sapp:${lead._id}`, link: `/zq-admin/school-applications/${lead._id}`
+    });
+    return true;
+  } catch (e) {
+    console.warn("[SCHOOL LEAD] routeLockedEnquiry:", e.message);
+    return false;
+  }
+}
+
+/**
+ * A completed WhatsApp / web application for a TRIAL school. Returns true when
+ * it was stored as a locked lead and the school alerted (caller then skips its
+ * full-detail email + WhatsApp). Paid / inactive schools → false (unchanged).
+ */
+export async function routeLockedSchoolApplication({ school, data = {}, parentPhone = "", source = "whatsapp" }) {
+  try {
+    if (!school || !(await isContactsLocked(school))) return false;
+    let branchId = "";
+    try {
+      const UserSession = (await import("../models/userSession.js")).default;
+      const s = await UserSession.findOne({ phone: normZw(parentPhone) }, { tempData: 1 }).lean();
+      if (String(s?.tempData?.sfaqSchoolId || "") === String(school._id)) branchId = s?.tempData?.sfaqBranchId || "";
+    } catch (_) {}
+    const pp = normZw(data.parentPhone && !/^(same|this)$/i.test(String(data.parentPhone)) ? data.parentPhone : parentPhone);
+    const extra = data.customAnswers && typeof data.customAnswers === "object"
+      ? Object.entries(data.customAnswers).map(([q, a]) => `${q}: ${a}`).join("\n") : "";
+    await createSchoolApplication({
+      schoolId: school._id, branchId, kind: "application",
+      studentName: data.studentName || "Student", grade: data.grade, dob: data.dob, intakeYear: data.intakeYear,
+      gender: data.gender, currentSchool: data.currentSchool || data.previousSchool,
+      parentName: data.parentName, parentPhone: pp.length >= 11 ? pp : "", parentEmail: data.parentEmail,
+      address: data.address, notes: [data.notes, extra].filter(Boolean).join("\n"),
+      source, createdBy: "parent"
+    }, { notify: true });
+    return true;
+  } catch (e) {
+    console.warn("[SCHOOL LEAD] routeLockedSchoolApplication:", e.message);
+    return false;
+  }
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // WhatsApp screens
 // ═════════════════════════════════════════════════════════════════════════════
-function _lockedText(school, lead, access, isOwner) {
-  const why = access.reason === "inactive" ? "isn't fully activated yet"
-            : access.reason === "expired"  ? "subscription has ended"
-            : "is on a trial";
+function _whyLocked(access) {
+  return access.reason === "inactive" ? "isn't fully activated yet"
+       : access.reason === "expired"  ? "subscription has ended"
+       : "is on a trial";
+}
+const DIV = "────────────";
+function _lockedText(school, lead) {
+  const enq = _isEnq(lead);
   const body =
-    `🔒 *Application preview* · ${lead.ref}\n` +
-    `━━━━━━━━━━━━━━━━━━\n` +
+    `🔒 *${_Noun(lead)} preview* · ${lead.ref}\n` +
+    `${DIV}\n` +
     `🏫 ${schoolLabel(school, lead)}\n` +
-    `🎓 ${_gradeLine(lead)}\n` +
-    `👤 Student: ${maskName(lead.studentName)}\n` +
-    (lead.parentName ? `👪 Parent: ${maskName(lead.parentName)}\n` : "") +
+    (enq ? `📝 ${_aboutLine(lead)}\n` : `🎓 ${_gradeLine(lead)}\n`) +
+    (!enq || lead.studentName ? `👤 Student: ${maskName(lead.studentName)}\n` : "") +
+    (lead.parentName ? `👪 ${enq ? "From" : "Parent"}: ${maskName(lead.parentName)}\n` : "") +
     (lead.parentPhone ? `📞 Contact: ${maskPhone(lead.parentPhone)}\n` : "") +
     (lead.parentEmail ? `✉️ Email: ${maskEmail(lead.parentEmail)}\n` : "") +
+    (enq && lead.message ? `💬 Message: 🔒 ${_wordCount(lead.message)} words waiting\n` : "") +
     `📅 Received: ${fmtWhen(lead.createdAt)}\n` +
-    `━━━━━━━━━━━━━━━━━━\n` +
-    `Your ZimQuote listing ${why}, so applications open as a preview.\n\n` +
-    `Complete your activation to open this application in full - the parent's number, every detail and the PDF to download - plus every application after it.\n\n` +
-    (isOwner
-      ? `💳 *$${UNLOCK_PRICE} / year* · EcoCash · opens straight away`
-      : `💳 *$${UNLOCK_PRICE} / year* · activation is done from the school's main WhatsApp number (${maskPhone(school.phone)}). We've sent them the details.`);
+    `${DIV}\n` +
+    (enq
+      ? `Activate your school plan to read this message and see the parent's number so you can reply - plus every enquiry and application after it.\n\n`
+      : `Activate your school plan to open this application in full - the parent's number, every detail and the PDF to download - plus every application after it.\n\n`) +
+    `💳 *$${UNLOCK_PRICE} / year* · pay with EcoCash · opens straight away`;
   return _cut(body, 1020);
 }
 
 function _fullText(school, lead) {
   const p = lead.parentPhone;
+  const enq = _isEnq(lead);
   const opt = (cond, line) => (cond ? line : null);   // null = leave the line out
   const lines = [
-    `📄 *Application* · ${lead.ref}`,
-    `━━━━━━━━━━━━━━━━━━`,
+    `${_icon(lead)} *${_Noun(lead)}* · ${lead.ref}`,
+    DIV,
     `🏫 ${schoolLabel(school, lead)}`,
-    `🎓 Grade: ${_gradeLine(lead)}`,
-    `👤 Student: *${lead.studentName}*`,
+    enq ? `📝 ${_aboutLine(lead)}` : `🎓 Grade: ${_gradeLine(lead)}`,
+    opt(!enq || lead.studentName, `👤 Student: *${lead.studentName || "-"}*`),
     opt(lead.dob, `🎂 Date of birth: ${lead.dob}`),
     opt(lead.gender, `⚧ Gender: ${lead.gender}`),
     opt(lead.boarding, `🏠 Day / boarding: ${lead.boarding}`),
     opt(lead.currentSchool, `🏫 Current school: ${lead.currentSchool}`),
     "",
-    opt(lead.parentName, `👪 Parent / guardian: *${lead.parentName}*${lead.relationship ? ` (${lead.relationship})` : ""}`),
+    opt(lead.parentName, `👪 ${enq ? "From" : "Parent / guardian"}: *${lead.parentName}*${lead.relationship ? ` (${lead.relationship})` : ""}`),
     opt(p, `📞 Phone: *${displayZw(p)}*`),
     opt(lead.parentEmail, `✉️ Email: ${lead.parentEmail}`),
     opt(lead.address, `📍 Address: ${lead.address}`),
+    opt(enq && lead.message, `\n💬 *Message:*\n${lead.message}`),
     opt(lead.notes, `\n📝 Notes: ${lead.notes}`),
     "",
     `📅 Received: ${fmtWhen(lead.createdAt)}`,
-    `━━━━━━━━━━━━━━━━━━`,
-    opt(p, `💬 WhatsApp the parent: https://wa.me/${normZw(p)}`)
+    DIV,
+    opt(p, `💬 ${enq ? "Reply" : "WhatsApp the parent"}: https://wa.me/${normZw(p)}`)
   ].filter(l => l !== null);
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 4000);
 }
@@ -514,58 +801,53 @@ async function _sendPdf(from, lead, school) {
     });
     return true;
   } catch (e) {
-    console.warn("[SCHOOL APP] PDF send:", _errText(e));
+    console.warn("[SCHOOL LEAD] PDF send:", _errText(e));
     return false;
   }
 }
 
-/** Open one application (button tap "sapp_open_<id>"). */
+const _unlockButtons = (lead, listId = "sapp_list") => [
+  { id: `sapp_pay_${lead._id}`, title: "🔓 Activate & Open" },
+  { id: listId, title: listId === "sapp_list_enq" ? "📋 All Enquiries" : "📋 All Applications" },
+  { id: "main_menu_back", title: "🏠 Menu" }
+];
+
+/** Open one lead (button tap "sapp_open_<id>"). */
 export async function openApplication(from, leadId) {
   const SOA = await _SOA();
   const School = await _School();
-  if (!_isId(leadId)) { await sendText(from, "❌ That application link is not valid. Reply *applications* to see your list."); return true; }
+  if (!_isId(leadId)) { await sendText(from, "❌ That link is not valid. Reply *applications* or *enquiries* to see your list."); return true; }
   const lead = await SOA.findById(leadId).lean();
   if (!lead || lead.status === "closed") {
-    await sendText(from, "This application is no longer available. Reply *applications* to see your list.");
+    await sendText(from, "This is no longer available. Reply *applications* or *enquiries* to see your list.");
     return true;
   }
   const school = await School.findById(lead.schoolId).lean();
   if (!school || !(await _allowed(from, lead, school))) {
-    await sendText(from, "This application belongs to another school.");
+    await sendText(from, `This ${_noun(lead)} belongs to another school.`);
     return true;
   }
-  // Delivered - no need for the "on next message" card any more
   SOA.updateOne({ _id: lead._id }, { $pull: { pendingCardPhones: normZw(from) } }).catch(() => {});
 
   const access = await _canOpen(lead, school);
-  const isOwner = normZw(school.phone) === normZw(from);
+  const listId = _isEnq(lead) ? "sapp_list_enq" : "sapp_list";
 
   if (!access.unlocked) {
     const r = await SOA.findOneAndUpdate({ _id: lead._id },
       { $inc: { lockedHits: 1 }, $set: { lastLockedHitAt: new Date() } }, { new: true }).lean();
     _activity({
       type: "view", kind: "school_app_locked", phone: from,
-      title: `🔒 ${school.schoolName} tried to open an application`,
-      detail: `${lead.ref} · ${lead.grade || "grade not set"} · ${access.label} · tried ${r?.lockedHits || 1}× - ready for the $${UNLOCK_PRICE} activation`,
+      title: `🔒 ${school.schoolName} tried to open ${_isEnq(lead) ? "an enquiry" : "an application"}`,
+      detail: `${lead.ref} · ${_aboutLine(lead)} · ${access.label} · tried ${r?.lockedHits || 1}× - ready for the $${UNLOCK_PRICE} activation`,
       subject: `sapp:${lead._id}`, link: `/zq-admin/school-applications/${lead._id}`
     });
-    const buttons = isOwner
-      ? [{ id: PLAN_BTN, title: "🔓 Open with EcoCash" }, { id: "sapp_list", title: "📋 All Applications" }, { id: "main_menu_back", title: "🏠 Menu" }]
-      : [{ id: "sapp_list", title: "📋 All Applications" }, { id: "main_menu_back", title: "🏠 Menu" }];
-    await sendButtons(from, { text: _lockedText(school, lead, access, isOwner), buttons });
-    if (!isOwner && school.phone) {
-      // Give the main number the same one-tap unlock (lands if they're in the window)
-      sendButtons(normZw(school.phone), {
-        text: _lockedText(school, lead, access, true),
-        buttons: [{ id: PLAN_BTN, title: "🔓 Open with EcoCash" }, { id: "sapp_list", title: "📋 All Applications" }]
-      }).catch(() => {});
-    }
+    await sendButtons(from, { text: _lockedText(school, lead), buttons: _unlockButtons(lead, listId) });
     return true;
   }
 
-  // ── Unlocked: full application + PDF ───────────────────────────────────────
+  // ── Unlocked: full lead (+ PDF for applications) ───────────────────────────
   await sendText(from, _fullText(school, lead));
-  await _sendPdf(from, lead, school);
+  if (!_isEnq(lead)) await _sendPdf(from, lead, school);
   const first = !lead.firstOpenedAt;
   await SOA.updateOne({ _id: lead._id }, {
     $inc: { openCount: 1 },
@@ -574,46 +856,54 @@ export async function openApplication(from, leadId) {
   if (first) {
     _activity({
       type: "view", kind: "school_app_opened", phone: from,
-      title: `📄 ${school.schoolName} opened an application`,
-      detail: `${lead.ref} · ${lead.studentName} · ${lead.grade || ""}`,
+      title: `${_icon(lead)} ${school.schoolName} opened ${_isEnq(lead) ? "an enquiry" : "an application"}`,
+      detail: `${lead.ref} · ${lead.studentName || lead.parentName || ""} · ${_aboutLine(lead)}`,
       subject: `sapp_open:${lead._id}`, link: `/zq-admin/school-applications/${lead._id}`, skipWhatsApp: true
     });
-    if (lead.parentPhone) {
+    if (lead.parentPhone && lead.source === "admin_web") {
       try {
         const { captureSchoolContact } = await import("./schoolApplicationForm.js");
         await captureSchoolContact({
-          schoolId: school._id, phone: lead.parentPhone, source: "apply",
-          extraData: { parentName: lead.parentName || null, studentName: lead.studentName, gradeInterest: lead.grade || null,
-                       converted: true, appliedAt: lead.createdAt, applicationData: _emailData(lead) }
+          schoolId: school._id, phone: lead.parentPhone, source: _isEnq(lead) ? "enquiry" : "apply",
+          extraData: _isEnq(lead)
+            ? { parentName: lead.parentName || null }
+            : { parentName: lead.parentName || null, studentName: lead.studentName, gradeInterest: lead.grade || null,
+                converted: true, appliedAt: lead.createdAt, applicationData: _emailData(lead) }
         });
       } catch (_) {}
     }
   }
+  const first1 = (lead.studentName || lead.parentName || "the parent").split(" ")[0];
   await sendButtons(from, {
-    text: `What next for ${lead.studentName.split(" ")[0]}'s application?`,
+    text: _isEnq(lead) ? `Reply to ${first1} on WhatsApp, then mark it replied.` : `What next for ${first1}'s application?`,
     buttons: [
-      ...(lead.status !== "contacted" ? [{ id: `sapp_done_${lead._id}`, title: "✅ Mark Contacted" }] : []),
-      { id: "sapp_list", title: "📋 All Applications" },
+      ...(lead.status !== "contacted" ? [{ id: `sapp_done_${lead._id}`, title: _isEnq(lead) ? "✅ Mark Replied" : "✅ Mark Contacted" }] : []),
+      { id: listId, title: _isEnq(lead) ? "📋 All Enquiries" : "📋 All Applications" },
       { id: "main_menu_back", title: "🏠 Menu" }
     ]
   });
   return true;
 }
 
-/** List of online applications for the schools this number belongs to. */
-export async function showApplicationsList(from, { renderLegacy = null, fallbackEmpty = false } = {}) {
+/** List of online applications / enquiries for the schools this number belongs to. */
+export async function showApplicationsList(from, { renderLegacy = null, fallbackEmpty = false, kind = "" } = {}) {
   const SOA = await _SOA();
   const schools = await _schoolsForPhone(from);
   if (!schools.length) return false;
   const ids = schools.map(s => s._id);
-  const leads = await SOA.find({ schoolId: { $in: ids }, status: { $ne: "closed" } }).sort({ createdAt: -1 }).limit(8).lean();
+  const base = { schoolId: { $in: ids }, status: { $ne: "closed" } };
+  if (kind === "enquiry") base.kind = "enquiry";
+  else if (kind === "application") base.kind = { $ne: "enquiry" };
+  const leads = await SOA.find(base).sort({ createdAt: -1 }).limit(8).lean();
+  const enqWord = kind === "enquiry";
+  const title = enqWord ? "💬 *Enquiries*" : kind === "application" ? "📝 *Online Applications*" : "📝 *Enquiries & Applications*";
   if (!leads.length) {
-    if (fallbackEmpty) { await sendText(from, "📝 *Online Applications*\n\nNo online applications yet."); return true; }
+    if (fallbackEmpty) { await sendText(from, `${title}\n\nNothing here yet.`); return true; }
     return false;
   }
   const me = normZw(from);
-  const total = await SOA.countDocuments({ schoolId: { $in: ids }, status: { $ne: "closed" } });
-  const fresh = await SOA.countDocuments({ schoolId: { $in: ids }, status: "new" });
+  const total = await SOA.countDocuments(base);
+  const fresh = await SOA.countDocuments({ ...base, status: "new" });
 
   const accessBySchool = {};
   for (const s of schools) accessBySchool[String(s._id)] = await schoolAppAccess(s);
@@ -621,23 +911,27 @@ export async function showApplicationsList(from, { renderLegacy = null, fallback
 
   const rows = leads.map(l => {
     const open = l.forceOpen || accessBySchool[String(l.schoolId)]?.unlocked;
-    const who = open ? l.studentName : maskName(l.studentName);
+    const who = l.kind === "enquiry"
+      ? (open ? (l.parentName || displayZw(l.parentPhone) || "Parent") : (l.parentName ? maskName(l.parentName) : maskPhone(l.parentPhone)))
+      : (open ? l.studentName : maskName(l.studentName));
+    const tag = l.kind === "enquiry" ? (l.enquiryType === "visit" ? "Visit" : l.enquiryType === "place" ? "Place" : "Message") : (l.grade || "");
     return {
       id: `sapp_open_${l._id}`,
-      title: `${open ? "📄" : "🔒"} ${l.ref}${l.grade ? " · " + l.grade : ""}`,
-      description: `${who} · ${_shortDate(l.createdAt)}${l.status === "new" ? " · NEW" : l.status === "contacted" ? " · contacted" : ""}`
+      title: _cut(`${open ? _icon(l) : "🔒"} ${l.ref}${tag ? " · " + tag : ""}`, 24),
+      description: _cut(`${who} · ${_shortDate(l.createdAt)}${l.status === "new" ? " · NEW" : l.status === "contacted" ? " · done" : ""}`, 72)
     };
   });
-  if (renderLegacy) rows.push({ id: "sapp_legacy", title: "💬 WhatsApp applicants", description: "Parents who applied on WhatsApp / web form" });
+  if (renderLegacy) rows.push({ id: "sapp_legacy", title: enqWord ? "💬 Earlier enquiries" : "💬 WhatsApp applicants",
+    description: enqWord ? "Parents who contacted you before" : "Parents who applied on WhatsApp / web form" });
   const ownerSchool = schools.find(s => normZw(s.phone) === me);
   rows.push({ id: ownerSchool ? "school_account" : "main_menu_back", title: ownerSchool ? "⬅ Back to School" : "🏠 Main Menu" });
 
   const text =
-    `📝 *Online Applications* (${total})\n` +
+    `${title} (${total})\n` +
     (fresh ? `🆕 ${fresh} new\n` : "") +
-    `\nTap *Open* and choose an application.` +
+    `\nTap *Open* and choose one.` +
     (anyLocked ? `\n\n🔒 = preview - opens in full once your listing is fully activated.` : "");
-  await sendList(from, { text, buttonLabel: "Open", sections: [{ title: "Applications", rows: rows.slice(0, 10) }] });
+  await sendList(from, { text, buttonLabel: "Open", sections: [{ title: enqWord ? "Enquiries" : "Applications", rows: rows.slice(0, 10) }] });
   return true;
 }
 
@@ -645,20 +939,21 @@ async function _markContacted(from, leadId) {
   const SOA = await _SOA();
   const School = await _School();
   const lead = _isId(leadId) ? await SOA.findById(leadId).lean() : null;
-  if (!lead) { await sendText(from, "Application not found."); return true; }
+  if (!lead) { await sendText(from, "Not found."); return true; }
   const school = await School.findById(lead.schoolId).lean();
-  if (!school || !(await _allowed(from, lead, school))) { await sendText(from, "This application belongs to another school."); return true; }
+  if (!school || !(await _allowed(from, lead, school))) { await sendText(from, `This ${_noun(lead)} belongs to another school.`); return true; }
   const access = await _canOpen(lead, school);
   if (!access.unlocked) return openApplication(from, leadId);
   await SOA.updateOne({ _id: lead._id }, { $set: { status: "contacted", contactedAt: new Date() } });
+  const listId = _isEnq(lead) ? "sapp_list_enq" : "sapp_list";
   await sendButtons(from, {
-    text: `✅ *${lead.ref}* marked as contacted.`,
-    buttons: [{ id: "sapp_list", title: "📋 All Applications" }, { id: "main_menu_back", title: "🏠 Menu" }]
+    text: `✅ *${lead.ref}* marked as ${_isEnq(lead) ? "replied" : "contacted"}.`,
+    buttons: [{ id: listId, title: _isEnq(lead) ? "📋 All Enquiries" : "📋 All Applications" }, { id: "main_menu_back", title: "🏠 Menu" }]
   });
   return true;
 }
 
-// Card for numbers that got the fallback template (no button) - sent on their next message
+// Card for numbers that got a no-button template - sent on their next message
 async function _deliverPendingCard(from) {
   const SOA = await _SOA();
   const School = await _School();
@@ -670,75 +965,584 @@ async function _deliverPendingCard(from) {
   const school = await School.findById(latest.schoolId).lean();
   if (!school) return false;
   if (leads.length === 1) {
-    await sendButtons(from, { text: _newAppCardText(school, latest), buttons: _cardButtons(latest._id) });
+    await sendButtons(from, { text: _newCardText(school, latest), buttons: _cardButtons(latest) });
   } else {
     await sendButtons(from, {
-      text: `📝 *${leads.length} new applications received*\n\n` +
-        leads.map(l => `• ${l.ref} · ${_gradeLine(l)} · ${_shortDate(l.createdAt)}`).join("\n") +
-        `\n\nParents have applied to your school through ZimQuote.`,
-      buttons: [{ id: `sapp_open_${latest._id}`, title: "📄 Open Latest" }, { id: "sapp_list", title: "📋 All Applications" }]
+      text: `📬 *${leads.length} parents are waiting for you*\n\n` +
+        leads.map(l => `• ${l.ref} · ${_aboutLine(l)} · ${_shortDate(l.createdAt)}`).join("\n") +
+        `\n\nThey contacted your school through ZimQuote.`,
+      buttons: [{ id: `sapp_open_${latest._id}`, title: "📄 Open Latest" }, { id: "sapp_list", title: "📋 View All" }]
     });
   }
   return true;
 }
 
+/** Locked notice for Who Viewed Me / earlier enquiries lists (trial schools). */
+export async function sendTrialContactsCta(from, school, what = "contacts") {
+  const words = what === "enquiries" ? "read parents' messages and see their numbers"
+              : what === "applications" ? "see each applicant's details and number"
+              : "see the full number of every parent who viewed you";
+  await sendButtons(from, {
+    text: `🔒 Parent names and numbers are hidden until your school plan is activated.\n\n` +
+      `Activate your school plan to ${words} - and follow up with them directly.\n\n` +
+      `💳 *$${UNLOCK_PRICE} / year* · pay with EcoCash · opens straight away`,
+    buttons: [{ id: `sapp_pkg_${school._id}`, title: "🔓 Activate Now" }, { id: "main_menu_back", title: "🏠 Menu" }]
+  });
+}
+
+async function _startTutorSignup(from) {
+  try {
+    const SP = (await import("../models/supplierProfile.js")).default;
+    const me = await SP.findOne({ phone: { $in: _variants(from) }, profileType: "tutor" }, { _id: 1, active: 1 }).lean();
+    if (me) {
+      await sendButtons(from, {
+        text: `🧑‍🏫 You're already listed as a tutor on ZimQuote${me.active ? "" : " - activate your listing so parents can find you"}.`,
+        buttons: [{ id: "my_supplier_account", title: "🏪 My Listing" }, { id: "main_menu_back", title: "🏠 Menu" }]
+      });
+      return true;
+    }
+    const { handleIncomingMessage } = await import("./chatbotEngine.js");
+    await handleIncomingMessage({ from, action: "reg_type_tutor" });
+    return true;
+  } catch (e) {
+    console.warn("[TUTOR SIGNUP]", e.message);
+    await sendButtons(from, { text: "🧑‍🏫 List your lessons on ZimQuote - tap below to start.", buttons: [{ id: "reg_type_tutor", title: "🧑‍🏫 List as Tutor" }] });
+    return true;
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ACTIVATION + ECOCASH (any school number can pay - owner or staff contact)
+//   [🔓 Activate & Open]  sapp_pay_<leadId> / sapp_pkg_<schoolId>  → package card
+//   [💳 Pay with EcoCash] sapp_payeco_<schoolId>                   → ask number
+//   number typed / [📱 Use This Number] sapp_paysame              → Paynow prompt
+//   auto-poll 3 min + [✅ I've Approved] sapp_paycheck             → confirm
+//   paid → school active 12 months, trial ended, lead opened in full,
+//          other school numbers told "🎉 You're fully activated"
+// ═════════════════════════════════════════════════════════════════════════════
+async function _UserSession() { return (await import("../models/userSession.js")).default; }
+const _tmpMemo = new Map();   // one UserSession read per inbound message
+async function _getTemp(from, fresh = false) {
+  const k = normZw(from);
+  const hit = _tmpMemo.get(k);
+  if (!fresh && hit && Date.now() - hit.at < 1500) return hit.v;
+  let v = {};
+  try {
+    const US = await _UserSession();
+    const s = await US.findOne({ phone: k }, { "tempData.sappPay": 1, "tempData.sappNudge": 1 }).lean();
+    v = { pay: s?.tempData?.sappPay || null, nudge: s?.tempData?.sappNudge || null };
+  } catch (_) {}
+  _tmpMemo.set(k, { at: Date.now(), v });
+  if (_tmpMemo.size > 5000) _tmpMemo.clear();
+  return v;
+}
+async function _getPay(from) { return (await _getTemp(from, true)).pay; }
+async function _setPay(from, v) {
+  _tmpMemo.delete(normZw(from));
+  const US = await _UserSession();
+  if (v) await US.updateOne({ phone: normZw(from) }, { $set: { "tempData.sappPay": v } }, { upsert: true });
+  else   await US.updateOne({ phone: normZw(from) }, { $unset: { "tempData.sappPay": "" } });
+}
+
+function _planEnd(from = new Date()) {
+  const d = new Date(from);
+  return new Date(d.getFullYear() + 1, d.getMonth(), d.getDate(), d.getHours(), d.getMinutes());
+}
+
+async function _schoolForPayer(from, schoolId) {
+  const School = await _School();
+  if (!_isId(schoolId)) return null;
+  const school = await School.findById(schoolId).lean();
+  if (!school) return null;
+  if (await _isAdmin(from)) return school;
+  const mine = await _schoolsForPhone(from);
+  return mine.some(s => String(s._id) === String(school._id)) ? school : null;
+}
+
+/** Package card: what they get + the price, before any money moves. */
+async function _showPackage(from, school, leadId = "") {
+  const acc = await schoolAppAccess(school);
+  if (acc.unlocked && acc.reason !== "override") {
+    if (leadId) return openApplication(from, leadId);
+    await sendText(from, `✅ ${school.schoolName} is already fully activated.`);
+    return true;
+  }
+  const SOA = await _SOA();
+  const waiting = await SOA.countDocuments({ schoolId: school._id, status: "new" });
+  await _setPay(from, { schoolId: String(school._id), leadId: leadId || "", stage: "package", at: Date.now() });
+  await sendButtons(from, {
+    text:
+      `🎓 *ZimQuote School Plan* · Basic · 1 year
+` +
+      `${DIV}
+` +
+      `🏫 ${school.schoolName}
+` +
+      `💵 *$${UNLOCK_PRICE}* · one payment · valid until ${_planEnd().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
+` +
+      `${DIV}
+` +
+      `✅ Open every application & enquiry in full
+` +
+      `✅ Parents' numbers - call or WhatsApp them back
+` +
+      `✅ Download applications as PDF
+` +
+      `✅ See who viewed your profile (full numbers)
+` +
+      `✅ Stay listed in school search & school groups
+` +
+      (waiting ? `
+📬 *${waiting}* waiting for you right now.
+` : "") +
+      `
+Pay with EcoCash - the payment prompt comes straight to your phone.`,
+    buttons: [
+      { id: `sapp_payeco_${school._id}`, title: "💳 Pay with EcoCash" },
+      ...(leadId ? [{ id: `sapp_open_${leadId}`, title: "⬅ Back" }] : [{ id: "main_menu_back", title: "🏠 Menu" }])
+    ]
+  });
+  return true;
+}
+
+async function _askEcoNumber(from, school, keep = {}) {
+  await _setPay(from, { ...keep, schoolId: String(school._id), stage: "number", at: Date.now() });
+  await sendButtons(from, {
+    text:
+      `📱 *Enter your EcoCash number*
+
+` +
+      `The $${UNLOCK_PRICE} payment prompt for *${school.schoolName}* will be sent to this number.
+
+` +
+      `Type it like *0771234567*, or tap *Use This Number* to pay from ${displayZw(from)}.`,
+    buttons: [
+      { id: "sapp_paysame",   title: "📱 Use This Number" },
+      { id: "sapp_paycancel", title: "❌ Cancel" }
+    ]
+  });
+  return true;
+}
+
+function _ecoNorm(raw = "") {
+  let n = String(raw || "").replace(/\D+/g, "");
+  if (n.startsWith("263") && n.length === 12) n = "0" + n.slice(3);
+  if (n.length === 9 && n.startsWith("7")) n = "0" + n;
+  return /^07\d{8}$/.test(n) ? n : "";
+}
+
+function _isPaid(st) {
+  if (!st) return false;
+  const s = String(st.status || "").toLowerCase();
+  if (s === "paid" || s === "awaiting delivery" || s === "delivered") return true;
+  if (typeof st.paid === "function") { try { return !!st.paid(); } catch (_) { return false; } }
+  return st.paid === true;
+}
+function _isFailed(st) {
+  const s = String(st?.status || "").toLowerCase();
+  return ["cancelled", "canceled", "failed", "disputed", "refunded"].includes(s);
+}
+
+const _polls = new Map();   // reference → interval
+async function _startEcoPayment(from, school, ecocash, keep = {}) {
+  const SSP = await _SSP();
+  const reference = `SCHA-${String(school._id).slice(-6)}-${Date.now()}`;
+  await SSP.create({
+    phone: normZw(school.phone) || normZw(from), schoolId: school._id,
+    tier: "basic", plan: "annual", amount: UNLOCK_PRICE, originalAmount: UNLOCK_PRICE,
+    currency: "USD", reference, status: "pending", paymentMethod: "ecocash"
+  });
+  let result;
+  try {
+    const paynow = (await import("./paynow.js")).default;
+    const payment = paynow.createPayment(reference, "school@zimquote.co.zw");
+    payment.currency = "USD";
+    payment.add(`ZimQuote School Plan basic (annual) - ${school.schoolName}`.slice(0, 100), UNLOCK_PRICE);
+    result = await paynow.sendMobile(payment, ecocash, "ecocash");
+  } catch (e) {
+    console.error("[SCHOOL PAY] start:", _errText(e));
+    result = null;
+  }
+  if (!result?.success || !result?.pollUrl) {
+    await SSP.updateOne({ reference }, { $set: { status: "failed" } }).catch(() => {});
+    await _askEcoNumber(from, school, keep);
+    await sendText(from, `❌ The EcoCash prompt could not be sent to *${ecocash}*${result?.error ? ` (${String(result.error).slice(0, 80)})` : ""}.
+
+Check the number and send it again.`);
+    return true;
+  }
+  await SSP.updateOne({ reference }, { $set: { pollUrl: result.pollUrl, ecocashPhone: ecocash } }).catch(() => {});
+  await _setPay(from, { ...keep, schoolId: String(school._id), stage: "pending", reference, pollUrl: result.pollUrl, ecocash, at: Date.now() });
+  await sendButtons(from, {
+    text:
+      `💳 *EcoCash prompt sent to ${ecocash}*
+
+` +
+      `Amount: *$${UNLOCK_PRICE}*
+` +
+      `Package: *ZimQuote School Plan · Basic · 1 year*
+` +
+      `School: ${school.schoolName}
+
+` +
+      `👉 Check your phone and enter your EcoCash PIN to approve.
+` +
+      `Everything opens as soon as the payment is confirmed. ✅`,
+    buttons: [
+      { id: "sapp_paycheck",  title: "✅ I've Approved" },
+      { id: "sapp_paycancel", title: "❌ Cancel" }
+    ]
+  });
+  _pollPayment(from, reference, result.pollUrl);
+  _activity({
+    type: "quote", kind: "school_pay_start", phone: from,
+    title: `💳 ${school.schoolName} started the $${UNLOCK_PRICE} EcoCash activation`,
+    detail: `EcoCash ${ecocash} · ref ${reference}`, subject: `schpay:${reference}`,
+    link: `/zq-admin/schools/${school._id}`
+  });
+  return true;
+}
+
+function _pollPayment(from, reference, pollUrl) {
+  if (_polls.has(reference)) return;
+  let attempts = 0;
+  const iv = setInterval(async () => {
+    attempts++;
+    try {
+      const paynow = (await import("./paynow.js")).default;
+      const st = await paynow.pollTransaction(pollUrl);
+      if (_isPaid(st)) { clearInterval(iv); _polls.delete(reference); await _completeSchoolPayment(reference, from); return; }
+      if (_isFailed(st)) {
+        clearInterval(iv); _polls.delete(reference);
+        await _failPayment(from, reference, `The EcoCash payment was ${String(st.status).toLowerCase()}.`);
+        return;
+      }
+    } catch (e) { console.warn("[SCHOOL PAY] poll:", _errText(e)); }
+    if (attempts >= 18) {
+      clearInterval(iv); _polls.delete(reference);
+      const pay = await _getPay(from);
+      if (pay?.reference === reference && pay.stage === "pending") {
+        await sendButtons(from, {
+          text: `⏰ *We haven't received the EcoCash confirmation yet.*
+
+If you approved it, tap *I've Approved* and we'll check again. Otherwise you can send a new prompt.`,
+          buttons: [
+            { id: "sapp_paycheck", title: "✅ I've Approved" },
+            { id: `sapp_payeco_${pay.schoolId}`, title: "🔄 New Prompt" }
+          ]
+        }).catch(() => {});
+      }
+    }
+  }, 10000);
+  iv.unref?.();
+  _polls.set(reference, iv);
+}
+
+async function _failPayment(from, reference, why) {
+  const SSP = await _SSP();
+  await SSP.updateOne({ reference, status: "pending" }, { $set: { status: "failed" } }).catch(() => {});
+  const pay = await _getPay(from);
+  const sid = pay?.schoolId || "";
+  await sendButtons(from, {
+    text: `❌ ${why}
+
+No money was taken. You can try again any time.`,
+    buttons: sid ? [{ id: `sapp_payeco_${sid}`, title: "🔄 Try Again" }, { id: "main_menu_back", title: "🏠 Menu" }]
+                 : [{ id: "main_menu_back", title: "🏠 Menu" }]
+  }).catch(() => {});
+}
+
+/** Mark the payment paid and activate the school. Idempotent. */
+async function _completeSchoolPayment(reference, from) {
+  const SSP = await _SSP();
+  const School = await _School();
+  const _iv = _polls.get(reference); if (_iv) { clearInterval(_iv); _polls.delete(reference); }
+  const now = new Date();
+  const ends = _planEnd(now);
+  const pay = await SSP.findOneAndUpdate({ reference, status: "pending" },
+    { $set: { status: "paid", paidAt: now, endsAt: ends } }, { new: true }).lean();
+  if (!pay) return false;                       // already handled
+  const school = await School.findById(pay.schoolId).lean();
+  if (!school) return false;
+  const set = {
+    active: true, subscriptionPlan: "annual", subscriptionEndsAt: ends,
+    trialActive: false, trialEndedAt: now,
+    ...(school.applicationsAccess === "unlocked" ? {} : { applicationsAccess: "auto" }),
+    ...(school.tier === "featured" ? {} : { tier: "basic" })
+  };
+  await School.updateOne({ _id: school._id }, { $set: set });   // → schoolProfile hook announces to the other numbers
+  clearLockCache();
+
+  const state = await _getPay(from);
+  await _setPay(from, null);
+  await sendText(from,
+    `🎉 *Payment confirmed - thank you!*
+
+` +
+    `🏫 *${school.schoolName}* is now fully activated.
+` +
+    `Plan: *ZimQuote School Plan · Basic*
+` +
+    `Paid: *$${UNLOCK_PRICE}* · Ref ${reference}
+` +
+    `Active until: *${ends.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}*
+
+` +
+    `Parents' numbers, enquiries and applications now open in full.`);
+  _activity({
+    type: "quote", kind: "school_paid", phone: from,
+    title: `💰 ${school.schoolName} paid $${UNLOCK_PRICE} (EcoCash) - fully activated`,
+    detail: `Ref ${reference} · active until ${fmtWhen(ends)}`, subject: `schpaid:${reference}`,
+    link: `/zq-admin/schools/${school._id}`
+  });
+  try {
+    if (state?.leadId && _isId(state.leadId)) await openApplication(from, state.leadId);
+    else if (!(await showApplicationsList(from, { kind: "" }))) await sendButtons(from, {
+      text: "What would you like to do next?",
+      buttons: [{ id: "school_contacts", title: "👀 Who Viewed Me" }, { id: "main_menu_back", title: "🏠 Menu" }]
+    });
+  } catch (_) {}
+  return true;
+}
+
+async function _checkPayment(from) {
+  const pay = await _getPay(from);
+  if (!pay?.reference || !pay.pollUrl) {
+    await sendText(from, "There's no EcoCash payment waiting. Tap *Activate & Open* on an application to start one.");
+    return true;
+  }
+  try {
+    const paynow = (await import("./paynow.js")).default;
+    const st = await paynow.pollTransaction(pay.pollUrl);
+    if (_isPaid(st)) { await _completeSchoolPayment(pay.reference, from); return true; }
+    if (_isFailed(st)) { await _failPayment(from, pay.reference, `The EcoCash payment was ${String(st.status).toLowerCase()}.`); await _setPay(from, null); return true; }
+  } catch (e) { console.warn("[SCHOOL PAY] check:", _errText(e)); }
+  await sendButtons(from, {
+    text: `⏳ *Not confirmed yet.*
+
+Please approve the EcoCash prompt on *${pay.ecocash || "your phone"}* (enter your PIN), then tap *I've Approved* again.`,
+    buttons: [{ id: "sapp_paycheck", title: "✅ I've Approved" }, { id: `sapp_payeco_${pay.schoolId}`, title: "🔄 New Prompt" }]
+  });
+  _pollPayment(from, pay.reference, pay.pollUrl);
+  return true;
+}
+
+/** Payment actions + the typed EcoCash number. Returns true when handled. */
+async function _handlePayment(from, raw, a) {
+  if (a.startsWith("sapp_pay_")) {
+    const SOA = await _SOA();
+    const id = a.slice("sapp_pay_".length);
+    const lead = _isId(id) ? await SOA.findById(id).lean() : null;
+    if (!lead) { await sendText(from, "This is no longer available."); return true; }
+    const school = await _schoolForPayer(from, lead.schoolId);
+    if (!school) { await sendText(from, "This belongs to another school."); return true; }
+    return _showPackage(from, school, String(lead._id));
+  }
+  if (a.startsWith("sapp_pkg_")) {
+    const school = await _schoolForPayer(from, a.slice("sapp_pkg_".length));
+    if (!school) { await sendText(from, "We couldn't find your school. Type *menu*."); return true; }
+    return _showPackage(from, school, "");
+  }
+  if (a.startsWith("sapp_payeco_")) {
+    const school = await _schoolForPayer(from, a.slice("sapp_payeco_".length));
+    if (!school) { await sendText(from, "We couldn't find your school. Type *menu*."); return true; }
+    const cur = await _getPay(from);
+    return _askEcoNumber(from, school, { leadId: cur?.schoolId === String(school._id) ? (cur.leadId || "") : "" });
+  }
+  if (a === "sapp_paycheck") return _checkPayment(from);
+  if (a === "sapp_paycancel") {
+    const cur = await _getPay(from);
+    if (cur?.reference) {
+      const SSP = await _SSP();
+      await SSP.updateOne({ reference: cur.reference, status: "pending" }, { $set: { status: "failed" } }).catch(() => {});
+      const iv = _polls.get(cur.reference); if (iv) { clearInterval(iv); _polls.delete(cur.reference); }
+    }
+    await _setPay(from, null);
+    await sendButtons(from, { text: "Payment cancelled. Nothing was charged.", buttons: [{ id: "main_menu_back", title: "🏠 Menu" }] });
+    return true;
+  }
+
+  const pay = (a === "sapp_paysame" || !a.includes("_")) ? await _getPay(from) : null;
+  if (!pay || pay.stage !== "number") {
+    if (a === "sapp_paysame") { await sendText(from, "That payment has expired. Tap *Activate & Open* again to start."); return true; }
+    return false;
+  }
+  if (Date.now() - Number(pay.at || 0) > PAY_TTL_MS) { await _setPay(from, null); return false; }
+
+  const school = await _schoolForPayer(from, pay.schoolId);
+  if (!school) { await _setPay(from, null); return false; }
+  let eco = "";
+  if (a === "sapp_paysame" || a === "same") eco = _ecoNorm(from);
+  else if (/^[\d\s+()-]+$/.test(raw) && /\d/.test(raw)) eco = _ecoNorm(raw);   // any number attempt
+  else if (["cancel", "stop"].includes(a)) return _handlePayment(from, raw, "sapp_paycancel");
+  else { await _setPay(from, null); return false; }        // they moved on (menu, hi, back...) - let the bot answer
+  if (!eco) {
+    await sendText(from, `❌ That doesn't look like an EcoCash number.
+
+Send it like *0771234567*, or tap *Use This Number*.`);
+    return true;
+  }
+  return _startEcoPayment(from, school, eco, { leadId: pay.leadId || "" });
+}
+
+// ── Masked alerts that carry an Activate button ──────────────────────────────
+/**
+ * Profile view for a TRIAL school (from services/schoolNotifications.js).
+ * In the 24h window → card with [🔓 Activate & View]; otherwise the button
+ * template ZQ_SCHOOL_VIEW_TEMPLATE. Returns false when neither could be sent
+ * (caller then sends the normal masked alert and an Activate card follows on
+ * the school's next message).
+ */
+export async function sendTrialViewAlert({ school, phone, parentShown = "A parent", label = "", ts = "" }) {
+  const to = normZw(phone);
+  const name = label || school.schoolName;
+  if (await _inWindow(to)) {
+    try {
+      await sendButtons(to, {
+        text: `👀 *A parent viewed your school profile*\n\n🏫 ${name}\n📞 ${parentShown}\n⏰ ${ts || fmtWhen(new Date())}\n\n` +
+              `Activate your school plan to see their full number and contact them.`,
+        buttons: [{ id: `sapp_pkg_${school._id}`, title: "🔓 Activate & View" }, { id: "school_contacts", title: "👀 Who Viewed Me" }]
+      });
+      return true;
+    } catch (_) {}
+  }
+  if (VIEW_TEMPLATE) {
+    try { await _sendTemplate(to, VIEW_TEMPLATE, [name, parentShown, ts || fmtWhen(new Date())], [`sapp_pkg_${school._id}`]); return true; }
+    catch (e) { console.warn(`[SCHOOL VIEW] ${VIEW_TEMPLATE}: ${_errText(e)}`); }
+  }
+  noteActivateNudge(to, school._id).catch(() => {});
+  return false;
+}
+
+/** Remember to show this school number an Activate card on its next message. */
+export async function noteActivateNudge(phone, schoolId) {
+  try {
+    const US = await _UserSession();
+    await US.updateOne({ phone: normZw(phone) },
+      { $set: { "tempData.sappNudge.schoolId": String(schoolId), "tempData.sappNudge.at": Date.now() } }, { upsert: true });
+    _tmpMemo.delete(normZw(phone));
+  } catch (_) {}
+}
+
+// Activate card on the next message (at most once every 20h, never blocks the message)
+async function _deliverNudge(from) {
+  const { nudge } = await _getTemp(from);
+  if (!nudge?.schoolId || !nudge.at) return false;
+  if (nudge.sentAt && (nudge.sentAt >= nudge.at || Date.now() - nudge.sentAt < 20 * 3600 * 1000)) return false;
+  const US = await _UserSession();
+  await US.updateOne({ phone: normZw(from) }, { $set: { "tempData.sappNudge.sentAt": Date.now() } });
+  _tmpMemo.delete(normZw(from));
+  const School = await _School();
+  const school = _isId(nudge.schoolId) ? await School.findById(nudge.schoolId).lean() : null;
+  if (!school || !(await isContactsLocked(school))) return false;
+  let views = 0, waiting = 0;
+  try {
+    const SC = (await import("../models/schoolContact.js")).default;
+    views = await SC.countDocuments({ schoolId: school._id, lastSeen: { $gt: new Date(Date.now() - 7 * 864e5) } });
+  } catch (_) {}
+  try { waiting = await (await _SOA()).countDocuments({ schoolId: school._id, status: "new" }); } catch (_) {}
+  await sendButtons(from, {
+    text: `🔓 *Parents are looking at ${school.schoolName}*\n\n` +
+      (views ? `👀 ${views} profile view${views === 1 ? "" : "s"} this week\n` : "") +
+      (waiting ? `📬 ${waiting} enquir${waiting === 1 ? "y / application" : "ies / applications"} waiting\n` : "") +
+      `\nTheir names, numbers and messages are hidden until you activate your school plan ($${UNLOCK_PRICE}/year, EcoCash).`,
+    buttons: [{ id: `sapp_pkg_${school._id}`, title: "🔓 Activate Now" }, { id: "school_contacts", title: "👀 Who Viewed Me" }]
+  });
+  return true;
+}
+
+/** First locked (trial) school this number belongs to, or null. */
+async function _lockedSchoolFor(from) {
+  const mine = await _schoolsForPhone(from);
+  for (const s of mine) if (await isContactsLocked(s)) return s;
+  return null;
+}
+
+const TUTOR_SIGNUP_WORDS = new Set(["tutor signup", "tutor sign up", "list as tutor", "list as a tutor", "become a tutor", "register as tutor", "register as a tutor", "i am a tutor", "im a tutor", "i'm a tutor"]);
+
 /**
  * Chatbot early hook (services/chatbotEngine.js, next to the reviews hook).
- * Handles sapp_* buttons, "applications", the school menu "Applications" row
- * (when the school has online applications) and the pending card.
  * Returns true when the message was fully handled.
  */
-export async function handleSchoolAppMessage({ from, action, renderLegacy = null }) {
+export async function handleSchoolAppMessage({ from, action, renderLegacy = null, renderLegacyEnquiries = null }) {
   try {
     const raw = typeof action === "string" ? action.trim() : "";
     if (!raw) return false;
     const a = raw.toLowerCase();
 
     if (a.startsWith("sapp_open_")) return await openApplication(from, a.slice("sapp_open_".length));
+    // Any "activate / renew / plan" tap from a TRIAL school → the same simple
+    // package → EcoCash flow (works for the main number and staff numbers)
+    if (a === "school_pay_plan" || a.startsWith("school_plan_") || a === "school_activate" || a === "activate") {
+      const ls = await _lockedSchoolFor(from);
+      if (ls) return await _showPackage(from, ls, "");
+      if (a === "activate") return false;
+      return false;
+    }
+    if (a.startsWith("sapp_pay") || a.startsWith("sapp_pkg_") || !a.includes("_")) {
+      if (await _handlePayment(from, raw, a)) return true;
+    }
     if (a.startsWith("sapp_done_")) return await _markContacted(from, a.slice("sapp_done_".length));
+    if (TUTOR_SIGNUP_WORDS.has(a.replace(/\s+/g, " "))) return await _startTutorSignup(from);
+
     if (a === "sapp_list" || a === "applications" || a === "my applications") {
-      if (await showApplicationsList(from, { renderLegacy })) return true;
+      if (await showApplicationsList(from, { renderLegacy, kind: a === "sapp_list" ? "" : "application" })) return true;
       if (a === "sapp_list") {
         if (renderLegacy) { await renderLegacy(); return true; }
-        await sendText(from, "📝 No applications yet."); return true;
+        await sendText(from, "📝 Nothing here yet."); return true;
       }
-      return false;   // "applications" typed by someone with no school - let the bot handle it
+      return false;
+    }
+    if (a === "sapp_list_enq" || a === "enquiries" || a === "my enquiries") {
+      if (await showApplicationsList(from, { renderLegacy: renderLegacyEnquiries, kind: "enquiry" })) return true;
+      if (a === "sapp_list_enq") {
+        if (renderLegacyEnquiries) { await renderLegacyEnquiries(); return true; }
+        await sendText(from, "💬 No enquiries yet."); return true;
+      }
+      return false;
     }
     if (a === "sapp_legacy") {
       if (renderLegacy) { await renderLegacy(); return true; }
       return showApplicationsList(from, { fallbackEmpty: true });
     }
     if (a === "school_applications") {
-      return await showApplicationsList(from, { renderLegacy });   // false → existing Applications list
+      return await showApplicationsList(from, { renderLegacy, kind: "application" });   // false → existing list
+    }
+    if (a === "school_enquiries") {
+      return await showApplicationsList(from, { renderLegacy: renderLegacyEnquiries, kind: "enquiry" });
     }
 
-    // A school number that got the no-button template: show the card on their next
-    // message. Typed text (not button ids, not numbers like an EcoCash PIN/number)
-    // is consumed so they land on the card; anything else carries on as normal.
+    // A school number that got a no-button template: show the card on their next
+    // message. Typed text (not button ids, not numbers like an EcoCash number) is
+    // consumed so they land on the card; anything else carries on as normal.
     const SOA = await _SOA();
     if (await SOA.exists({ pendingCardPhones: normZw(from) })) {
       const delivered = await _deliverPendingCard(from);
       if (delivered && !/^[\d\s+()-]+$/.test(raw) && !raw.includes("_")) return true;
     }
+    // Masked profile-view alert without a button earlier → Activate card now
+    // (typed messages only; the message itself still gets its normal reply)
+    if (!raw.includes("_") && !/^[\d\s+()-]+$/.test(raw)) await _deliverNudge(from).catch(() => {});
     return false;
   } catch (e) {
-    console.error("[SCHOOL APP HOOK]", e.message);
+    console.error("[SCHOOL LEAD HOOK]", e.message);
     return false;
   }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// After payment: "your applications are open"
+// After payment: "your enquiries & applications are open"
 // ═════════════════════════════════════════════════════════════════════════════
 const _scheduled = new Map();
 export function scheduleUnlockAnnouncement(schoolId, delays = [20000, 75000]) {
   const key = String(schoolId);
+  clearLockCache();
   if (_scheduled.has(key)) return;
   _scheduled.set(key, true);
   let i = 0;
   const run = async () => {
     let done = false;
-    try { done = await announceUnlockedApplications(key); } catch (e) { console.warn("[SCHOOL APP] announce:", e.message); }
+    try { done = await announceUnlockedApplications(key); } catch (e) { console.warn("[SCHOOL LEAD] announce:", e.message); }
     i++;
     if (!done && i < delays.length) setTimeout(run, delays[i]).unref?.();
     else _scheduled.delete(key);
@@ -757,25 +1561,28 @@ export async function announceUnlockedApplications(schoolId) {
   if (!waiting.length) return true;
   const access = await schoolAppAccess(school);
   if (!access.unlocked) return false;      // payment record may not be "paid" yet - try again later
+  clearLockCache();
 
   const marked = await SOA.updateMany({ _id: { $in: waiting.map(l => l._id) }, unlockAnnouncedAt: null },
     { $set: { unlockAnnouncedAt: new Date() } });
   if (!marked.modifiedCount) return true;
 
-  const list = waiting.slice(0, 6).map(l => `• ${l.ref} · ${_gradeLine(l)} · ${_shortDate(l.createdAt)}`).join("\n");
-  const text = `🎉 *Your applications are open!*\n\n` +
-    `${waiting.length} application${waiting.length === 1 ? " is" : "s are"} waiting for ${school.schoolName}:\n${list}` +
+  const nEnq = waiting.filter(_isEnq).length, nApp = waiting.length - nEnq;
+  const what = [nEnq ? `${nEnq} enquir${nEnq === 1 ? "y" : "ies"}` : "", nApp ? `${nApp} application${nApp === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
+  const list = waiting.slice(0, 6).map(l => `• ${l.ref} · ${_aboutLine(l)} · ${_shortDate(l.createdAt)}`).join("\n");
+  const text = `🎉 *You're fully activated!*\n\n` +
+    `${what} ${waiting.length === 1 ? "is" : "are"} waiting for ${school.schoolName}:\n${list}` +
     (waiting.length > 6 ? `\n…and ${waiting.length - 6} more` : "") +
-    `\n\nOpen them to see each parent's number and download the PDF.`;
+    `\n\nOpen them to see each parent's number${nApp ? " and download the PDFs" : ""}. Who Viewed Me now shows full numbers too.`;
   for (const phone of schoolNotifyPhones(school)) {
     try {
-      await sendButtons(phone, { text, buttons: [{ id: `sapp_open_${waiting[0]._id}`, title: "📄 Open Latest" }, { id: "sapp_list", title: "📋 All Applications" }] });
+      await sendButtons(phone, { text, buttons: [{ id: `sapp_open_${waiting[0]._id}`, title: "📄 Open Latest" }, { id: "sapp_list", title: "📋 View All" }] });
     } catch (_) {}
   }
   _activity({
     type: "view", kind: "school_app_unlocked", phone: school.phone,
-    title: `🎉 ${school.schoolName} unlocked applications`,
-    detail: `${waiting.length} waiting application(s) now open`,
+    title: `🎉 ${school.schoolName} activated - leads unlocked`,
+    detail: `${what} now open`,
     subject: `sapp_unlock:${school._id}`, link: `/zq-admin/school-applications?school=${school._id}`
   });
   return true;
@@ -786,14 +1593,14 @@ export async function announceUnlockedApplications(schoolId) {
 // ═════════════════════════════════════════════════════════════════════════════
 export async function buildApplicationPdf(lead, school) {
   const PDFDocument = (await import("pdfkit")).default;
-  const doc = new PDFDocument({ size: "A4", margin: 48, info: { Title: `Application ${lead.ref}`, Author: "ZimQuote" } });
+  const doc = new PDFDocument({ size: "A4", margin: 48, info: { Title: `${_Noun(lead)} ${lead.ref}`, Author: "ZimQuote" } });
   const chunks = [];
   doc.on("data", c => chunks.push(c));
   const done = new Promise((res, rej) => { doc.on("end", () => res(Buffer.concat(chunks))); doc.on("error", rej); });
 
   const W = doc.page.width - 96;
   doc.rect(0, 0, doc.page.width, 92).fill("#0f5132");
-  doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(20).text("Student Application", 48, 28, { width: W });
+  doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(20).text(_isEnq(lead) ? "Parent Enquiry" : "Student Application", 48, 28, { width: W });
   doc.font("Helvetica").fontSize(11).text(schoolLabel(school, lead), 48, 56, { width: W });
   doc.fillColor("#111111");
   doc.y = 112;
@@ -818,6 +1625,7 @@ export async function buildApplicationPdf(lead, school) {
     doc.moveDown(0.8);
   };
 
+  if (_isEnq(lead)) section("Enquiry", [["Type", _aboutLine(lead)], ["Message", lead.message]]);
   section("Student", [
     ["Full name", lead.studentName], ["Grade / form", lead.grade], ["Intake", lead.intakeYear],
     ["Date of birth", lead.dob], ["Gender", lead.gender], ["Day / boarding", lead.boarding],
