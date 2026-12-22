@@ -17,6 +17,7 @@ import { sendDocument, sendText } from "../services/metaSender.js";
 import { generatePDF } from "../routes/twilio_biz.js";
 import SchoolLead from "../models/schoolLead.js";
 import SchoolContact from "../models/schoolContact.js";
+import { schoolApplicationsPanel } from "./schoolApplicationsAdmin.js";
 import {
   SCHOOL_CITIES,
   SCHOOL_FACILITIES,
@@ -1117,9 +1118,14 @@ router.get("/schools/:id", requireSupplierAdmin, async (req, res) => {
       $or: [{ schoolId: school._id }, { phone: school.phone }]
     }).sort({ createdAt: -1 }).lean();
 
-    const successMsg = req.query.success
-      ? `<div style="background:#dcfce7;color:#16a34a;padding:14px;border-radius:8px;margin-bottom:16px">✅ ${esc(req.query.success)}</div>`
-      : "";
+    const successMsg = (req.query.success || req.query.ok
+      ? `<div style="background:#dcfce7;color:#16a34a;padding:14px;border-radius:8px;margin-bottom:16px">✅ ${esc(req.query.success || req.query.ok)}</div>`
+      : "") + (req.query.err
+      ? `<div style="background:#fee2e2;color:#991b1b;padding:14px;border-radius:8px;margin-bottom:16px">⚠️ ${esc(req.query.err)}</div>`
+      : "");
+
+    // Online applications panel (routes/schoolApplicationsAdmin.js) - "" on any error
+    const appPanel = await schoolApplicationsPanel(school, esc);
 
     const facilitiesText = (school.facilities || [])
       .map(id => SCHOOL_FACILITIES.find(f => f.id === id)?.label || id)
@@ -1230,6 +1236,9 @@ router.get("/schools/:id", requireSupplierAdmin, async (req, res) => {
             <a href="/zq-admin/schools/${school._id}/apply-qr" class="btn btn-blue">
               📝 Apply QR &amp; Settings
             </a>
+            <a href="/zq-admin/school-applications/new?school=${school._id}" class="btn btn-green">
+              ➕ Add Application
+            </a>
           </div>
 
           <!-- ── Application Form Info ────────────────────────────────────── -->
@@ -1305,6 +1314,8 @@ router.get("/schools/:id", requireSupplierAdmin, async (req, res) => {
           <p style="font-size:12px;color:#64748b;margin-bottom:6px">Review link - send to parents (opens WhatsApp on the school's reviews, one tap to rate):</p>
           <code style="display:block;word-break:break-all;background:#f8fafc;padding:8px 10px;border-radius:6px;font-size:11px">https://wa.me/${esc(String(process.env.WHATSAPP_BOT_NUMBER || "263771143904").replace(/\D/g, ""))}?text=${encodeURIComponent("ZQ:REVIEW:" + String(school._id))}</code>
         </div>
+
+        ${appPanel}
 
         <!-- ── SMART LINK CARD ────────────────────────────── -->
         <div class="panel" style="border:2px solid #bbf7d0;background:#f0fdf4">

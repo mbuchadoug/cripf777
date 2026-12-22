@@ -1216,6 +1216,13 @@ export async function sendSchoolAccountMenu(to, schoolDoc) {
   const facilityCount   = (school.facilities || []).length;
   const curriculumText  = (school.curriculum || []).map(c => c.toUpperCase()).join(" + ") || "Not set";
 
+  // New online applications (services/schoolApplicationLeads.js) - shown on the Applications row
+  let _appNew = 0;
+  try {
+    const SOA = (await import("../models/schoolOnlineApplication.js")).default;
+    _appNew = await SOA.countDocuments({ schoolId: school._id, status: "new" });
+  } catch (_) {}
+
 if (!school.active) {
   // Inactive school - prompt activation
   return sendList(to,
@@ -1226,6 +1233,7 @@ if (!school.active) {
     `_Activate your listing below - just $100/year._`,
     [
       { id: "school_pay_plan",     title: "💳 Activate Listing",  description: "$100/year - go live, get parent alerts" },
+      ...(_appNew ? [{ id: "school_applications", title: "📝 Applications", description: `🆕 ${_appNew} waiting for you` }] : []),
       { id: "school_enquiries",    title: "📬 Parent Enquiries",  description: "See who is asking about your school" },
       { id: "school_contacts",     title: "👀 Who Viewed Me",     description: "Parents who opened your profile" },
       { id: "school_my_profile",   title: "👁 View My Profile",   description: "What parents see" },
@@ -1248,7 +1256,7 @@ if (!school.active) {
   [
     // Daily work first: parents waiting for a reply, then applications.
     { id: "school_enquiries",     title: "📬 Enquiries",         description: "Parent questions, tours & place requests" },
-    { id: "school_applications",  title: "📝 Applications",      description: "Parents who applied - call them back" },
+    { id: "school_applications",  title: "📝 Applications",      description: _appNew ? `🆕 ${_appNew} new - tap to view` : "Parents who applied - call them back" },
     { id: "school_contacts",      title: "👀 Who Viewed Me",     description: "Parents who opened your profile" },
     { id: "school_toggle_admissions",
       title: school.admissionsOpen ? "🔴 Close Admissions" : "🟢 Open Admissions",

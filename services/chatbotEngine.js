@@ -3649,6 +3649,22 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
       const { handleEarlyTutorEnquiry } = await import("./tutorSearch.js");
       if (await handleEarlyTutorEnquiry({ from, action })) return;
     } catch (err) { console.error("[TUTOR ENQUIRY INTERCEPT]", err.message); }
+    // ── ONLINE SCHOOL APPLICATIONS (services/schoolApplicationLeads.js) -
+    // "📄 View Application" / "📋 All Applications" taps, the school menu
+    // Applications row (when the school has online applications) and the
+    // one-time card for schools that got the no-button alert. Locked (trial)
+    // schools see a masked preview + one-tap EcoCash unlock.
+    try {
+      const { handleSchoolAppMessage } = await import("./schoolApplicationLeads.js");
+      if (await handleSchoolAppMessage({
+        from, action,
+        renderLegacy: () => _renderSchoolContactList(from, phone, {
+          filter: "applications",
+          title: "💬 *WhatsApp Applicants*",
+          emptyMsg: "💬 *WhatsApp Applicants*\n\nNo parents have applied through the WhatsApp or web form yet."
+        })
+      })) return;
+    } catch (err) { console.error("[SCHOOL APP INTERCEPT]", err.message); }
   }
 
   const text = typeof action === "string" ? action.trim() : "";

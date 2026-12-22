@@ -328,6 +328,15 @@ const schoolProfileSchema = new mongoose.Schema({
   // Only ZimQuote admin (Typhon) can enable this - schools never self-enable.
   canViewContacts: { type: Boolean, default: false },
 
+  // ── Online applications access (services/schoolApplicationLeads.js) ─────────
+  //   "auto"     - open when the listing is active and not expired (default)
+  //   "locked"   - trial: applications show as a masked preview + EcoCash unlock.
+  //                Switches back to "auto" by itself once a paid subscription
+  //                payment is recorded after applicationsLockedAt.
+  //   "unlocked" - always open (admin override)
+  applicationsAccess:   { type: String, enum: ["auto", "locked", "unlocked"], default: "auto" },
+  applicationsLockedAt: { type: Date, default: null },
+
   // ── Subscription ──────────────────────────────────────────────────────────
   active:             { type: Boolean, default: false, index: true },
   verified:           { type: Boolean, default: false },
@@ -440,6 +449,49 @@ schoolProfileSchema.pre("save", function (next) {
   }
 
   next();
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ONLINE APPLICATIONS: when a school is activated / renewed / unlocked, tell it
+// its waiting applications are now open (services/schoolApplicationLeads.js).
+// Runs after the save, never blocks or fails it.
+// ─────────────────────────────────────────────────────────────────────────────
+const _ZQ_APP_FIELDS = ["active", "subscriptionEndsAt", "applicationsAccess"];
+function _zqQueueAppUnlock(id) {
+  if (!id) return;
+  setImmediate(() => {
+    import("../services/schoolApplicationLeads.js")
+      .then(m => m.scheduleUnlockAnnouncement(id))
+      .catch(e => console.warn("[SCHOOL APP] unlock hook:", e.message));
+  });
+}
+schoolProfileSchema.pre("save", function (next) {
+  try {
+    this.$locals = this.$locals || {};
+    this.$locals.zqAppCheck = !this.isNew && _ZQ_APP_FIELDS.some(f => this.isModified(f)) &&
+      this.active === true && this.applicationsAccess !== "locked";
+  } catch (_) {}
+  next();
+});
+schoolProfileSchema.post("save", function (doc) {
+  try { if (doc?.$locals?.zqAppCheck) _zqQueueAppUnlock(doc._id); } catch (_) {}
+});
+function _zqUpdateTouchesApp(q) {
+  try {
+    const u = q.getUpdate() || {};
+    const flat = { ...u, ...(u.$set || {}) };
+    return _ZQ_APP_FIELDS.some(f => Object.prototype.hasOwnProperty.call(flat, f));
+  } catch (_) { return false; }
+}
+schoolProfileSchema.post("findOneAndUpdate", function (doc) {
+  try { if (doc && _zqUpdateTouchesApp(this)) _zqQueueAppUnlock(doc._id); } catch (_) {}
+});
+schoolProfileSchema.post("updateOne", function () {
+  try {
+    if (!_zqUpdateTouchesApp(this)) return;
+    const f = this.getFilter() || {};
+    if (f._id) _zqQueueAppUnlock(f._id);
+  } catch (_) {}
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

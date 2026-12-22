@@ -64,6 +64,7 @@ import { registerAudienceAdminRoutes } from "./audienceAdmin.js";          // In
 import { registerQuoteDeskAdminRoutes } from "./quoteDeskAdmin.js";
 import { registerAdminActivityRoutes } from "./adminActivityAdmin.js";
 import { registerReviewsAdminRoutes } from "./reviewsAdmin.js";
+import { registerSchoolApplicationsAdminRoutes } from "./schoolApplicationsAdmin.js";
 import {
   TUTOR_SUBJECTS, TUTOR_LEVELS, TUTOR_MODES, SCHOOL_CITIES, SCHOOL_ANNUAL_PRICE
 } from "../services/schoolPlans.js";
@@ -4600,6 +4601,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
     { divider: "SCHOOLS" },
     { href: "/zq-admin/schools",         label: "🏫 Schools",             active: isSchools && t !== "Register School" },
     { href: "/zq-admin/schools/new",     label: "➕ Register School",     active: t === "Register School" },
+    { href: "/zq-admin/school-applications", label: "📝 Applications",    active: t.startsWith("School Applications") || t === "New Application" },
     // ── Bikers / deliveries ───────────────────────────────────────────────────
     { divider: "BIKERS" },
     { href: "/zq-admin/bikers",          label: "🏍️ Riders",              active: isBikers },
@@ -17466,5 +17468,6 @@ registerAudienceAdminRoutes(router, { requireSupplierAdmin, layout, esc });
 registerQuoteDeskAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 registerAdminActivityRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 registerReviewsAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
+registerSchoolApplicationsAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 
 export default router;
