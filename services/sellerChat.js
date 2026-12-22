@@ -35,6 +35,22 @@ import { notifyAllSupplierLinkOpened } from "./supplierNotifications.js";
 
 const BOT_NUMBER = (process.env.WHATSAPP_BOT_NUMBER || "263771143904").replace(/\D/g, "");
 
+// ── Silent seller trial (services/sellerTrial.js) ────────────────────────────
+// _zqPub: buyers never see a trial seller's phone / address (ZimQuote's line instead).
+//         seller.phone itself is untouched, so alerts still reach the seller.
+// _zqHold: a trial seller gets a masked "🔒 … waiting" + Activate; the full alert
+//          is kept and replayed the moment they pay. Returns true when held.
+function _zqPub(seller) {
+  if (!seller || seller.trialActive !== true) return seller;
+  return { ...seller, contactDetails: `ZimQuote ${process.env.ZQ_SUPPORT_PHONE || "0789 901 058"}`, address: "" };
+}
+async function _zqHold(sellerOrPhone, kind, { ref = "", buyer = "", summary = "", text = "", buttons = null } = {}) {
+  try {
+    const { holdForTrial } = await import("./sellerTrial.js");
+    return await holdForTrial(sellerOrPhone, { kind, ref, buyerPhone: buyer, summary, text, buttons });
+  } catch (e) { console.warn("[SELLER TRIAL] hold:", e.message); return false; }
+}
+
 // Normalize Zimbabwean phone to international format
 function _normPhone(raw = "") {
   let p = String(raw).replace(/\D+/g, "");
@@ -283,7 +299,7 @@ const uniqueNotifyPhones = [...new Set(notifyPhones)];
 }
 
 export async function showSellerMenu(from, supplierId, biz, saveBiz, { source = "direct", parentName = "", staffCardId = null, skipIntro = false } = {}) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return sendText(from, "❌ Seller profile not found. Please try again.");
 
   // "back" support: this store is now the current screen, however it was opened
@@ -913,7 +929,7 @@ export async function handleSellerChatState({ state, from, text, biz, saveBiz })
 //   in one tap, then they can go to "Request a quote" knowing exactly what to pick.
 // ─────────────────────────────────────────────────────────────────────────────
 async function _scCatalogue(from, supplierId, biz, saveBiz) {
-  const seller    = await SupplierProfile.findById(supplierId).lean();
+  const seller    = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const isService = seller.profileType === "service";
@@ -997,7 +1013,7 @@ async function _scCatalogue(from, supplierId, biz, saveBiz) {
 // TERMINOLOGY: services use "service/rate/per job", products use "product/price/each"
 // ─────────────────────────────────────────────────────────────────────────────
 async function _scQuote(from, supplierId, biz, saveBiz) {
-  const seller    = await SupplierProfile.findById(supplierId).lean();
+  const seller    = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const isHospitality = seller.profileType === "hospitality";
@@ -1322,7 +1338,7 @@ Type *cancel* to go back`
 }
 
 async function _scProcessItemList(from, supplierId, raw, biz, saveBiz) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const isService     = seller.profileType === "service";
@@ -1572,7 +1588,7 @@ Add more ${termAdd}s, or tap below when ready.`,
 // Priced path: stores draft in seller's UserSession for confirm/edit before
 // the quote is delivered to the buyer.
 async function _scQuoteDone(from, supplierId, biz, saveBiz) {
-  const seller    = await SupplierProfile.findById(supplierId).lean();
+  const seller    = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const isService     = seller.profileType === "service";
@@ -2072,7 +2088,7 @@ async function _scHandleQuotePreview(from, refNum, biz, saveBiz) {
     return sendText(from, `❌ Quote ${refNum} not found or expired.`);
   }
 
-  const seller   = await SupplierProfile.findById(draft.supplierId).lean();
+  const seller   = _zqPub(await SupplierProfile.findById(draft.supplierId).lean());
   if (!seller) return sendText(from, "❌ Seller profile not found.");
 
   const { lineItems, total, buyerName, buyerPhone, sellerNote } = draft;
@@ -2180,7 +2196,7 @@ async function _scHandleQuoteConfirm(from, refNum, biz, saveBiz) {
     return sendText(from, `❌ Quote ${refNum} not found or already sent. It may have expired.`);
   }
 
-  const seller = await SupplierProfile.findById(draft.supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(draft.supplierId).lean());
   if (!seller) return sendText(from, "❌ Seller profile not found.");
 
   const { lineItems, total, expiry, buyerPhone, buyerName } = draft;
@@ -3056,6 +3072,13 @@ function _buildQuoteLines(lineItems) {
 // Works outside 24hr window. No new templates needed.
 // ─────────────────────────────────────────────────────────────────────────────
 async function _sendSellerNotification({ sellerPhone, notificationContacts = [], refNum, buyerDisplay, itemList, itemCount, total, isRFQ }) {
+  if (await _zqHold(sellerPhone, "quote", {
+    ref: refNum, buyer: String(buyerDisplay || "").replace(/[^\d+]/g, "").length >= 9 ? buyerDisplay : "", summary: itemList,
+    text: `📋 *New Quote Request - ${refNum}*\n\nBuyer: ${buyerDisplay}\n\nItems:\n${itemList}\n\n` +
+          (isRFQ ? "Reply with prices: _1=12.50, 2=8.00_" : `${typeof total === "number" ? "Estimated total: $" + total.toFixed(2) : "Prices needed"}\n\nConfirm or edit the prices before the buyer receives the quote.`),
+    buttons: isRFQ ? [{ id: `sc_rfq_price_${refNum}`, title: "💵 Enter Prices" }]
+                   : [{ id: `sc_quote_confirm_${refNum}`, title: "✅ Confirm & Send" }, { id: `sc_quote_edit_${refNum}`, title: "✏️ Edit Prices" }]
+  })) return;
   try {
     const { notifySupplierNewRequestTemplate } = await import("./buyerRequestNotifications.js");
 
@@ -3157,7 +3180,7 @@ This quote is valid for 48 hours. Contact the seller to confirm your order.`,
 // ORDER FLOW
 // ─────────────────────────────────────────────────────────────────────────────
 async function _scOrder(from, supplierId, biz, saveBiz) {
-  const seller   = await SupplierProfile.findById(supplierId).lean();
+  const seller   = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
   const delivery = seller.delivery?.available;
   const collect  = seller.delivery?.collectionAvailable !== false;
@@ -3182,7 +3205,7 @@ How would you like to receive your order?`,
 }
 
 async function _scOrderDeliver(from, supplierId, biz, saveBiz) {
-  const seller   = await SupplierProfile.findById(supplierId).lean();
+  const seller   = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const minOrder = seller.delivery?.minimumOrder ? `\nMinimum order: $${seller.delivery.minimumOrder}` : "";
@@ -3205,7 +3228,7 @@ Type *cancel* to go back.`
 }
 
 async function _scProcessAddress(from, supplierId, raw, biz, saveBiz) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   if (biz) {
@@ -3216,8 +3239,9 @@ async function _scProcessAddress(from, supplierId, raw, biz, saveBiz) {
 
   const pendingQuote = biz?.sessionData?.scPendingQuote;
 
-  // Notify seller
-  try {
+  // Notify seller (trial sellers: masked + held)
+  const _zqDelText = `📦 New delivery order on ZimQuote.\n\nBuyer: ${_normPhone(from)}\nDelivery to: ${raw}\n${pendingQuote ? `Quote: ${pendingQuote.refNum}\nTotal: $${pendingQuote.total?.toFixed(2)}` : ""}\n\nContact buyer to confirm.`;
+  if (!(await _zqHold(seller, "order", { ref: pendingQuote?.refNum || "", buyer: from, summary: raw, text: _zqDelText }))) try {
     const { sendText: _st } = await import("./metaSender.js");
     await _st(seller.phone,
 `📦 New delivery order on ZimQuote.
@@ -3260,13 +3284,14 @@ async function _scPayButtons(seller, pendingQuote, buttons) {
 }
 
 async function _scOrderCollect(from, supplierId, biz, saveBiz) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const pendingQuote = biz?.sessionData?.scPendingQuote;
   if (biz) { biz.sessionState = "ready"; await saveBiz(biz); }
 
-  try {
+  const _zqColText = `📦 New collection order on ZimQuote.\n\nBuyer: ${_normPhone(from)}\n${pendingQuote ? `Quote: ${pendingQuote.refNum}\nTotal: $${pendingQuote.total?.toFixed(2)}` : ""}\n\nContact buyer to confirm collection time.`;
+  if (!(await _zqHold(seller, "order", { ref: pendingQuote?.refNum || "", buyer: from, summary: "collection order", text: _zqColText }))) try {
     const { sendText: _st } = await import("./metaSender.js");
     await _st(seller.phone,
 `📦 New collection order on ZimQuote.
@@ -3334,7 +3359,7 @@ async function _scOrderConfirm(from, supplierId, biz, saveBiz) {
 // SELLER NOTIFICATION: Uses Meta template (outside 24hr window).
 // ─────────────────────────────────────────────────────────────────────────────
 async function _scBook(from, supplierId, biz, saveBiz) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const travels  = seller.travelAvailable !== false && seller.travelAvailable !== null;
@@ -3573,7 +3598,7 @@ Or tap Urgent if you need it done today.`,
 
 // ── Final booking step - date/time confirmed, submit ─────────────────────────
 async function _scProcessBookingDateTime(from, supplierId, raw, biz, saveBiz) {
-  const seller    = await SupplierProfile.findById(supplierId).lean();
+  const seller    = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const travels     = biz?.sessionData?.scBookingTravels !== false;
@@ -3654,7 +3679,7 @@ async function _scRepeat(from, supplierId, biz, saveBiz) {
   const lastOrder = biz?.sessionData?.scLastOrder;
   if (!lastOrder) return _scOrder(from, supplierId, biz, saveBiz);
 
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const itemSummary = (lastOrder.items || [])
@@ -3693,7 +3718,7 @@ Do you want to order the same again?`,
 // No app needed, works on the cheapest Android or feature phone via WhatsApp.
 // ─────────────────────────────────────────────────────────────────────────────
 async function _scEnquiry(from, supplierId, biz, saveBiz) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const isService = seller.profileType === "service";
@@ -3720,7 +3745,7 @@ Type *cancel* to go back.`
 }
 
 async function _scProcessEnquiry(from, supplierId, raw, biz, saveBiz) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   if (!raw || raw.trim().length < 2) {
@@ -3741,7 +3766,11 @@ async function _scProcessEnquiry(from, supplierId, raw, biz, saveBiz) {
   const _enqUniquePhones = [...new Set(_enqNotifyPhones)];
 
   // ── Notify seller - try sendButtons (within 24hr), then template ─────────
-  try {
+  // (trial sellers: masked teaser + the enquiry is held until they activate)
+  if (await _zqHold(seller, "enquiry", { ref: refNum, buyer: from, summary: raw,
+      text: `💬 *New enquiry via ZimQuote!*\n\n📱 From: ${buyerDisplay}\n\n_"${raw.slice(0, 400)}"_\n\nReply directly on WhatsApp to respond.` })) {
+    // held - skip the normal alert
+  } else try {
     for (const targetPhone of _enqUniquePhones) {
       await sendButtons(targetPhone, {
         text:
@@ -3847,7 +3876,7 @@ async function _scProcessEnquiry(from, supplierId, raw, biz, saveBiz) {
 //                         no data-heavy app download, operates in a $1 bundle
 // ─────────────────────────────────────────────────────────────────────────────
 async function _scSmartLinkMenu(from, supplierId, biz, saveBiz) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
   // View counts are private: only the seller (or their notification numbers) see them.
   {
@@ -3875,7 +3904,7 @@ async function _scSmartLinkMenu(from, supplierId, biz, saveBiz) {
 }
 
 async function _scSmartLinkShareMenu(from, supplierId, biz, saveBiz) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const { buildSharableCaption, buildQrImageUrl } = await import("./supplierSmartLink.js");
@@ -3935,7 +3964,7 @@ Each link is tracked. You will see which platform (Facebook, WhatsApp, TikTok, Q
 // CONTACT & REVIEW
 // ─────────────────────────────────────────────────────────────────────────────
 async function _scContact(from, supplierId) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   const area = seller.location?.area || seller.area || "";
@@ -3955,7 +3984,7 @@ ${seller.address ? "\n" + seller.address : ""}`,
 }
 
 async function _scReview(from, supplierId, biz, saveBiz) {
-  const seller = await SupplierProfile.findById(supplierId).lean();
+  const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
   if (!seller) return false;
 
   return sendButtons(from, {
@@ -4018,7 +4047,7 @@ async function _scProcessSellerPriceReply(from, supplierId, raw, biz, saveBiz) {
   let pdfSent = false;
   try {
     const { generatePDF } = await import("../routes/twilio_biz.js");
-    const seller = await SupplierProfile.findById(supplierId).lean();
+    const seller = _zqPub(await SupplierProfile.findById(supplierId).lean());
     const site   = (process.env.SITE_URL || "").replace(/\/$/, "");
 
     const { filename } = await generatePDF({

@@ -31,7 +31,13 @@ const SellerSchema = new mongoose.Schema({
   replyImage:  { type: String, default: "" },
   replyAt:     { type: Date, default: null },
   customerPhoneShared: { type: Boolean, default: false },  // seller was given the customer's number
-  sellerPhoneShared:   { type: Boolean, default: false }   // customer was given this seller's number
+  sellerPhoneShared:   { type: Boolean, default: false },  // customer was given this seller's number
+  // Seller typed "item x qty @ price" lines → read into a table + their own PDF
+  replyLines:  { type: [{ item: String, qty: Number, unit: Number, total: Number, _id: false }], default: [] },
+  replyTotal:  { type: Number, default: null },
+  replyNotes:  { type: String, default: "" },
+  replyPdf:    { type: String, default: "" },
+  heldForTrial:{ type: Boolean, default: false }    // seller on a silent trial - saw a masked request
 }, { _id: false });
 
 const QuoteLineSchema = new mongoose.Schema({
@@ -56,6 +62,10 @@ const QuoteSchema = new mongoose.Schema({
   sentAt:     { type: Date, default: null },
   deliveryPending: { type: Boolean, default: false },  // customer outside 24h window - deliver on next message
   response:   { type: String, default: "" },           // accepted | declined
+  caption:    { type: String, default: "" },           // admin's own message sent with the PDF
+  markupPct:  { type: Number, default: 0 },            // % added to every unit price
+  plain:      { type: Boolean, default: false },       // PDF without logo / company details
+  payRef:     { type: String, default: "" },           // ZqPayment reference (💳 Pay button), if added
   respondedAt:{ type: Date, default: null },
   // Books link: ZimQuote quotes are also saved as a real quotation (QT-…) in
   // the admin's own business books, so they can become an invoice + receipts.

@@ -251,7 +251,8 @@ export async function sendMainMenu(to) {
       return sendBusinessHomeMenu(to, biz, { isOwner: true });
     }
     // Trial supplier (no invoicing tools yet) → keep marketplace-first menu.
-    return sendList(to, MENU_MSG, [
+    return sendList(to, MENU_MSG + (supplier.trialActive ? "\n\n🔒 Your customers' numbers are hidden - tap *Activate Plan* to see them." : ""), [
+      ...(supplier.trialActive ? [{ id: `stl_pkg_${supplier._id}`, title: "🔓 Activate Plan", description: "$10/month or $80/year · see your customers" }] : []),
       { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Plumber · Electrician · Groceries" },
       { id: "sup_request_sellers", title: "📝 Request a Quote" },
       { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
@@ -379,6 +380,14 @@ export async function sendBusinessHomeMenu(to, biz, { isOwner = false } = {}) {
 
   let filtered = await filterMenuByRole({ from: to, biz, items });
 
+  // ── Silent seller trial (services/sellerTrial.js): "🔓 Activate Plan" on top ──
+  let _trialSp = null;
+  try {
+    const { trialSellerForPhone } = await import("./sellerTrial.js");
+    _trialSp = await trialSellerForPhone(to);
+  } catch (_) {}
+  if (_trialSp) filtered.unshift({ id: `stl_pkg_${_trialSp._id}`, title: "🔓 Activate Plan", description: "$10/month or $80/year · see your customers" });
+
   // ── Always show "⚡ Book a Service" (ZimQuote Assured: biker, plumber,
   //    electrician, groceries for family - services/assuredDesk.js) above Marketplace ──
   // Injected AFTER role filtering so it is never dropped, regardless of role.
@@ -412,7 +421,7 @@ export async function sendBusinessHomeMenu(to, biz, { isOwner = false } = {}) {
   }
 
   const name = biz?.name && !biz.name.startsWith("pending_supplier_") ? biz.name : "Your Business";
-  return sendList(to, `👋 *${name}*\nWhat would you like to do?`, filtered);
+  return sendList(to, `👋 *${name}*\nWhat would you like to do?${_trialSp ? "\n🔒 Customer numbers hidden - tap *Activate Plan* to see them." : ""}`, filtered);
 }
 
 /* =============================================================================
@@ -1121,6 +1130,7 @@ export async function sendSupplierAccountMenu(to, supplierDoc) {
   if (!supplier) return sendSuppliersMenu(to);
 
   const isService = supplier.profileType === "service";
+  const _trial = supplier.trialActive === true;
   const tierLabel = { basic: "Basic $10/mo", pro: "Pro $12/mo", featured: "Featured $25/mo", corporate: "Corporate $200/yr" }[supplier.tier] || supplier.tier || "None";
   const statusIcon = supplier.active ? "🟢" : "🔴";
  const renewDate = supplier.subscriptionEndsAt
@@ -1136,13 +1146,14 @@ export async function sendSupplierAccountMenu(to, supplierDoc) {
   return sendList(
     to,
     `🏪 *${supplier.businessName}*${badge}\n` +
-    `${statusIcon} ${supplier.active ? "Active" : "Inactive"} · 📦 ${supplier.tier ? tierLabel : "No Plan"}\n` +
+    (_trial ? `🟢 Listed · 🔒 customers' numbers hidden\n` : `${statusIcon} ${supplier.active ? "Active" : "Inactive"} · 📦 ${supplier.tier ? tierLabel : "No Plan"}\n`) +
     `📍 ${supplier.location?.area || ""}, ${supplier.location?.city || ""}\n` +
     `⭐ ${(supplier.rating || 0).toFixed(1)} (${supplier.reviewCount || 0} reviews) · Score: ${score}\n` +
-    `🗓 Renews: ${renewDate}\n\n` +
+    (_trial ? `🔓 *Activate* to see who's asking and reply - $10/month or $80/year.\n\n` : `🗓 Renews: ${renewDate}\n\n`) +
     `${isService ? "Services" : "Products"}: ${supplier.products?.[0] === "pending_upload" ? "⏳ Upload pending" : productCount} · Live: ${liveCount} · ${isService ? "Rates" : "Prices"}: ${priceCount}\n` +
     `👀 Views this month: ${supplier.monthlyViews || 0} · 🛒 Orders this month: ${supplier.monthlyOrders || 0}`,
     [
+     ...(_trial ? [{ id: `stl_pkg_${supplier._id}`, title: "🔓 Activate Plan", description: "$10/month or $80/year · see your customers" }] : []),
      { id: "sup_get_my_link",   title: "📲 My Smart Link" },
        { id: "sup_edit_products", title: isService ? "✏️ Manage Services" : "✏️ Manage Products" },
        { id: "sup_manage_listed_products", title: "📋 Manage Listed Items" },

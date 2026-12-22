@@ -85,6 +85,26 @@ const SupplierProfileSchema = new mongoose.Schema({
     default: "monthly"
   },
 
+  // ── Silent admin trial (services/sellerTrial.js) ───────────────────────────
+  // Listed + searchable, but buyers don't see the seller's phone / address and
+  // the seller gets leads masked (held here) until they pay $10/mo or $80/yr.
+  trialActive:    { type: Boolean, default: false, index: true },
+  trialStartedAt: { type: Date, default: null },
+  trialEndedAt:   { type: Date, default: null },
+  trialBy:        { type: String, default: "" },
+  trialPrev:      { type: mongoose.Schema.Types.Mixed, default: null },   // { active, subscriptionStatus } before the trial
+  trialHeld: {
+    type: [{
+      at:      { type: Date, default: Date.now },
+      kind:    { type: String, default: "" },      // quote | order | enquiry | booking | request | view
+      ref:     { type: String, default: "" },
+      buyer:   { type: String, default: "" },
+      text:    { type: String, default: "" },      // full message, replayed after payment
+      buttons: { type: mongoose.Schema.Types.Mixed, default: [] }
+    }],
+    default: []
+  },
+
   // ── Status ─────────────────────────────────────────────────────────────────
   active:   { type: Boolean, default: false },
   verified: { type: Boolean, default: false },

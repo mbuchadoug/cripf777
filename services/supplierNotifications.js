@@ -556,6 +556,12 @@ function _adminSupplierView(supplier, visitorPhone, source, kind) {
 
 export async function notifyAllSupplierLinkOpened(supplier, source, visitorPhone = null) {
   _adminSupplierView(supplier, visitorPhone, source, supplier?.profileType === "tutor" ? "tutor_view" : "supplier_view");
+  // Silent trial (services/sellerTrial.js): number never shown; masked card + Activate
+  if (supplier?.trialActive === true) {
+    await _notifyAllSupplier(supplier, phone => notifySupplierLinkOpened(phone, supplier.businessName, source, null));
+    try { const { sendTrialViewAlert } = await import("./sellerTrial.js"); await sendTrialViewAlert(supplier, visitorPhone, { source }); } catch (_) {}
+    return;
+  }
   const _isVip = supplier?.revealVisitorPhone === true && !!visitorPhone;
   await _notifyAllSupplier(supplier, phone =>
     notifySupplierLinkOpened(phone, supplier.businessName, source, _isVip ? visitorPhone : null)
@@ -587,6 +593,12 @@ export async function notifyAllSupplierLinkOpened(supplier, source, visitorPhone
 export async function notifyAllTutorProfileView(tutor, source, visitorPhone = null) {
   if (!tutor) return;
   _adminSupplierView(tutor, visitorPhone, source, "tutor_view");
+  // Silent trial: masked (the parent's number comes after they activate)
+  if (tutor.trialActive === true) {
+    await _notifyAllSupplier(tutor, phone => notifySupplierLinkOpened(phone, tutor.businessName, source, null));
+    try { const { sendTrialViewAlert } = await import("./sellerTrial.js"); await sendTrialViewAlert(tutor, visitorPhone, { source }); } catch (_) {}
+    return;
+  }
   await _notifyAllSupplier(tutor, phone =>
     notifySupplierLinkOpened(phone, tutor.businessName, source, visitorPhone)
   );

@@ -1540,8 +1540,9 @@ if (normalizedSearchTerm && s.profileType === "service" && s.rates?.length) {
 
       if (match) matchHint = ` · $${match.amount}/${match.unit}`;
     }
-  const contactHint = s.contactDetails ? ` • 📞 ${String(s.contactDetails).slice(0, 28)}` : "";
-const websiteHint = s.website ? ` • 🌐 ${String(s.website).slice(0, 28)}` : "";
+  // Silent trial sellers (services/sellerTrial.js): no phone / website in results
+  const contactHint = s.contactDetails && s.trialActive !== true ? ` • 📞 ${String(s.contactDetails).slice(0, 28)}` : "";
+const websiteHint = s.website && s.trialActive !== true ? ` • 🌐 ${String(s.website).slice(0, 28)}` : "";
 
 return {
   id: `sup_shop_${s._id}`,

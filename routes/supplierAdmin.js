@@ -471,6 +471,8 @@ router.get("/suppliers", requireSupplierAdmin, async (req, res) => {
     }
     if (status === "active")   query.active = true;
     if (status === "inactive") query.active = false;
+    if (status === "trial")    query.trialActive = true;
+    if (status === "paid")     { query.active = true; query.subscriptionStatus = "active"; query.trialActive = { $ne: true }; }
     if (tier)   query.tier = tier;
     if (type)   query.profileType = type;
 
@@ -503,6 +505,8 @@ router.get("/suppliers", requireSupplierAdmin, async (req, res) => {
                 <option value="">All Status</option>
                 <option ${status === "active" ? "selected" : ""} value="active">Active</option>
                 <option ${status === "inactive" ? "selected" : ""} value="inactive">Inactive</option>
+                <option ${status === "trial" ? "selected" : ""} value="trial">🧪 On trial</option>
+                <option ${status === "paid" ? "selected" : ""} value="paid">💰 Paid</option>
               </select>
               <select name="tier">
                 <option value="">All Tiers</option>
@@ -526,6 +530,8 @@ router.get("/suppliers", requireSupplierAdmin, async (req, res) => {
           <strong style="font-size:13px"><span id="bulkCount">0</span> selected</strong>
           <button type="button" onclick="bulkStatus('activate')" class="btn btn-green btn-sm">✅ Activate selected</button>
           <button type="button" onclick="bulkStatus('deactivate')" class="btn btn-sm" style="background:#ef4444;color:#fff">⛔ Deactivate selected</button>
+          <button type="button" onclick="bulkStatus('trial')" class="btn btn-sm" style="background:#7c3aed;color:#fff" title="Listed & searchable, contacts hidden, leads masked until they pay $10/mo or $80/yr. Silent - they are not told.">🧪 Trial selected</button>
+          <button type="button" onclick="bulkStatus('endtrial')" class="btn btn-sm btn-gray" title="Back to how they were before the trial. Silent.">⏹ End trial</button>
           <span style="font-size:12px;color:var(--muted)">Tick businesses below, then choose an action.</span>
         </div>
         <table>
@@ -550,7 +556,7 @@ router.get("/suppliers", requireSupplierAdmin, async (req, res) => {
                 s.profileType === "service" ? "🔧 service" : "📦 product"
               }</span></td>
               <td>${badge(s.tier || "basic", tierColor(s.tier))}</td>
-              <td>${badge(s.active ? "Active" : "Inactive", s.active ? "green" : "gray")}</td>
+              <td>${s.trialActive ? badge("🧪 Trial", "purple") : badge(s.active ? "Active" : "Inactive", s.active ? "green" : "gray")}</td>
               <td>${s.completedOrders || 0}</td>
               <td>⭐ ${(s.rating || 0).toFixed(1)}</td>
               <td style="white-space:nowrap">
@@ -589,8 +595,8 @@ router.get("/suppliers", requireSupplierAdmin, async (req, res) => {
       function bulkStatus(action){
         var ids=[].slice.call(document.querySelectorAll('.rowchk:checked')).map(function(c){return c.value;});
         if(!ids.length){ alert('Select at least one supplier first.'); return; }
-        var verb=action==='activate'?'Activate':'Deactivate';
-        if(!confirm(verb+' '+ids.length+' supplier'+(ids.length===1?'':'s')+'?')) return;
+        var verb={activate:'Activate',deactivate:'Deactivate',trial:'Put on a silent trial:',endtrial:'End the trial for'}[action]||action;
+        if(!confirm(verb+' '+ids.length+' supplier'+(ids.length===1?'':'s')+'?'+(action==='trial'?'\n\nThey stay listed and searchable, buyers see ZimQuote\'s number, and their leads arrive masked with an Activate button ($10/mo or $80/yr). They are NOT told.':''))) return;
         document.getElementById('bulkIds').value=ids.join(',');
         document.getElementById('bulkAction').value=action;
         document.getElementById('bulkForm').submit();
@@ -611,8 +617,7 @@ router.post("/suppliers/bulk-status", requireSupplierAdmin, async (req, res) => 
   const back = "/zq-admin/suppliers" + rtn;
   const sep  = rtn ? "&" : "?";
   try {
-    const action = req.body.action === "activate" ? "activate"
-                 : req.body.action === "deactivate" ? "deactivate" : null;
+    const action = ["activate", "deactivate", "trial", "endtrial"].includes(req.body.action) ? req.body.action : null;
     if (!action) throw new Error("Unknown action.");
 
     const ids = String(req.body.ids || "")
@@ -620,6 +625,16 @@ router.post("/suppliers/bulk-status", requireSupplierAdmin, async (req, res) => 
       .filter(s => /^[a-f0-9]{24}$/i.test(s));
     if (!ids.length) throw new Error("No suppliers selected.");
 
+    // Silent seller trials (services/sellerTrial.js) - no message to the sellers
+    if (action === "trial" || action === "endtrial") {
+      const ST = await import("../services/sellerTrial.js");
+      const n = action === "trial"
+        ? await ST.startSellerTrials(ids, { by: "admin web" })
+        : await ST.endSellerTrials(ids, { mode: "revert", by: "admin web" });
+      return res.redirect(back + sep + "success=" + encodeURIComponent(action === "trial"
+        ? `${n} supplier(s) put on a silent trial (already-on-trial skipped). They were not notified.`
+        : `Trial ended for ${n} supplier(s). They were not notified.`));
+    }
     const active = action === "activate";
     await SupplierProfile.updateMany({ _id: { $in: ids } }, { $set: { active } });
 
@@ -1937,6 +1952,12 @@ const successMsg = req.query.success
     🎁 Manual Activation
   </a>
 
+  <form method="POST" action="/zq-admin/suppliers/${supplier._id}/trial" style="display:inline"
+        onsubmit="return confirm('${supplier.trialActive ? "End the silent trial? (back to how it was before - they are not told)" : "Put on a silent trial? Listed and searchable, contacts hidden, leads masked with an Activate button. They are not told."}')">
+    <input type="hidden" name="mode" value="${supplier.trialActive ? "end" : "start"}">
+    <button class="btn" style="background:#7c3aed;color:#fff">${supplier.trialActive ? `⏹ End trial (${(supplier.trialHeld || []).filter(h => h.kind !== "view").length} leads waiting)` : "🧪 Trial"}</button>
+  </form>
+
   ${supplier.profileType === "hospitality" ? `
   <a href="/zq-admin/suppliers/${supplier._id}/hospitality" class="btn btn-blue">
     🛏 Manage Rooms & Activities
@@ -2928,6 +2949,18 @@ router.post("/suppliers/:id/delete", requireSupplierAdmin, async (req, res) => {
   }
 });
 
+// ── Silent seller trial on / off (services/sellerTrial.js) ─────────────────
+router.post("/suppliers/:id/trial", requireSupplierAdmin, async (req, res) => {
+  try {
+    const ST = await import("../services/sellerTrial.js");
+    if (req.body.mode === "end") await ST.endSellerTrials([req.params.id], { mode: req.body.endMode === "unlock" ? "unlock" : "revert", by: "admin web" });
+    else await ST.startSellerTrials([req.params.id], { by: "admin web" });
+    return res.redirect(`/zq-admin/suppliers/${req.params.id}`);
+  } catch (err) {
+    return res.redirect(`/zq-admin/suppliers/${req.params.id}?error=` + encodeURIComponent(err.message));
+  }
+});
+
 router.post("/suppliers/:id/toggle-active", requireSupplierAdmin, async (req, res) => {
   try {
     const supplier = await SupplierProfile.findById(req.params.id);
@@ -3226,6 +3259,8 @@ router.post("/suppliers/:id/activate", requireSupplierAdmin, async (req, res) =>
       active:                isActive,
       businessId:            bizRecord._id,
       mainBranchId:          mainBranchId,
+      // A paid manual activation ends any silent trial (services/sellerTrial.js)
+      ...(isActive ? { trialActive: false, trialEndedAt: now } : {}),
       adminNote: reason
         ? `[Admin activated ${tier}/${plan} on ${now.toDateString()}] ${reason}`
         : `[Admin activated ${tier}/${plan} on ${now.toDateString()}]`

@@ -440,7 +440,8 @@ ${rating}`;
 async function _showTutorContact(from, id) {
   const t = await SupplierProfile.findById(id).lean();
   if (!t) return sendText(from, "❌ Not found.");
-  const raw = t.contactDetails || t.phone || "";
+  // Silent trial: parents reach the tutor through ZimQuote until the tutor activates
+  const raw = t.trialActive === true ? (process.env.ZQ_SUPPORT_PHONE || "0789901058").replace(/\s+/g, "") : (t.contactDetails || t.phone || "");
   const display = raw.startsWith("263") ? "0" + raw.slice(3) : raw;
   return sendButtons(from, {
     text:
@@ -524,7 +525,7 @@ export async function handleTutorEnquiryState({ from, text, biz, saveBiz }) {
   await _notifyTutorEnquiry(t, from, message);
   await _clear();
 
-  const display = (t.contactDetails || t.phone || "");
+  const display = t.trialActive === true ? (process.env.ZQ_SUPPORT_PHONE || "0789901058").replace(/\s+/g, "") : (t.contactDetails || t.phone || "");
   return sendButtons(from, {
     text:
 `✅ *Enquiry sent to ${t.businessName}!*
@@ -578,6 +579,13 @@ A parent is interested in your lessons.
 
 Contact them soon - fast replies win students.`;
   const oneLine = String(message).replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim().slice(0, 900) || "-";
+  // Silent trial (services/sellerTrial.js): masked teaser now, full enquiry after they pay
+  if (tutor.trialActive === true) {
+    try {
+      const { holdForTrial } = await import("./sellerTrial.js");
+      if (await holdForTrial(tutor, { kind: "enquiry", buyerPhone: parent, summary: message, text: body })) return 1;
+    } catch (e) { console.warn("[Tutor enquiry] trial hold:", e.message); }
+  }
   const tpl = process.env.ZQ_TUTOR_ENQUIRY_TEMPLATE || "tutor_new_enquiry";
   let delivered = 0;
   for (const to of targets) {

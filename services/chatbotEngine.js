@@ -110,11 +110,34 @@ import {
 } from "./supplierSearch.js";
 import { sendNumberedSellerResults } from "./sellerSearchList.js";
 import {
-  notifySupplierNewOrder,
+  notifySupplierNewOrder as _zqNotifySupplierNewOrderRaw,
   handleOrderAccepted,
   handleOrderDeclined,
   handleBookingAccepted
 } from "./supplierOrders.js";
+
+// Orders / bookings for a seller on a silent trial (services/sellerTrial.js):
+// the seller gets a masked "🔒 Order waiting" + Activate; the full order (with the
+// buyer's number and Accept / Decline) is held and replayed once they pay.
+async function notifySupplierNewOrder(supplierPhone, order, buyerPhone, options = {}) {
+  try {
+    const { trialSellerForPhone, holdForTrial } = await import("./sellerTrial.js");
+    const _sp = await trialSellerForPhone(supplierPhone);
+    if (_sp) {
+      const _booking = !!options?.isBooking || _sp.profileType === "service";
+      const _items = (order?.items || []).map(i => `• ${i.product || "Item"} x${i.quantity ?? 1}${typeof i.total === "number" ? ` - $${i.total.toFixed(2)}` : ""}`).join("\n") || "• (see order)";
+      const _buyer = buyerPhone || order?.buyerPhone || "";
+      const _held = await holdForTrial(_sp, {
+        kind: _booking ? "booking" : "order", ref: String(order?.orderNumber || order?.reference || "").slice(0, 30),
+        buyerPhone: _buyer, summary: _items,
+        text: `${_booking ? "📅 *Booking request*" : "🛒 *New order*"}\n\n${_items}\n\n${order?.delivery?.address ? "📍 " + order.delivery.address + "\n" : ""}📞 Buyer: ${_buyer}`,
+        buttons: order?._id ? [{ id: `sup_accept_${order._id}`, title: _booking ? "✅ Accept Booking" : "✅ Accept" }, { id: `sup_decline_${order._id}`, title: "❌ Decline" }] : []
+      });
+      if (_held) return;
+    }
+  } catch (_zqTrialErr) { console.warn("[SELLER TRIAL] order hold:", _zqTrialErr.message); }
+  return _zqNotifySupplierNewOrderRaw(supplierPhone, order, buyerPhone, options);
+}
 import {
   trackSupplierResponseSpeed,
   getBuyerOpenRequests,
@@ -3655,6 +3678,37 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
   catch (err) { console.error("[FIRST-TIME SESSION CHECK]", err.message); }
   // ─────────────────────────────────────────────────────────────────────────
 
+  // ── BRAND-NEW NUMBER → WELCOME + MAIN MENU, before EVERY other handler ────
+  // Whatever a new person sends first ("hi", "delivery", "cement", "1", a voice
+  // note, a sticker…) they get the welcome guide + main menu. Only shared links
+  // (ZQ:… smart links, group links, "Quote" / "Bikers" link words), button taps
+  // and people who already own a listing (registered by the admin) are left to
+  // open what they point to. The older block further down stays as a safety net.
+  if (!hasImage && (_isFirstEverMessage || !_hadPriorSession)) {
+    try {
+      const _ft = typeof action === "string" ? action.trim() : "";
+      const _ftTap = !/\s/.test(_ft) && /^[a-z0-9]+(?:_[a-z0-9.\-]+)+$/i.test(_ft);
+      const _ftLink =
+        /^(zq:|apply:|zqg_|zqsg_|zqtg_|view_and_quote)/i.test(_ft) ||
+        /\bZQ:[A-Z]/i.test(_ft) ||
+        /^(?:hi\s+|hello\s+)?(?:zimquote\s+)?bikers\b/i.test(_ft) ||
+        /^(request a biker|become a rider|quote|join)[\s!.]*$/i.test(_ft);
+      if (!_ftTap && !_ftLink) {
+        const [_sp0, _sc0] = await Promise.all([
+          findSupplierByPhone(phone).catch(() => null),
+          SchoolProfile.exists({ $or: [{ phone }, { notificationContacts: phone }] }).catch(() => null)
+        ]);
+        if (!_sp0 && !_sc0) {
+          await UserSession.findOneAndUpdate({ phone }, { $set: { phone, "tempData.welcomedAt": new Date() } }, { upsert: true }).catch(() => {});
+          console.log("[FIRST MESSAGE] welcome + main menu →", phone, "| first msg:", _ft.slice(0, 80) || "(media / empty)");
+          try { const { WELCOME_GUIDE } = await import("./navigation.js"); await sendText(from, WELCOME_GUIDE); }
+          catch (_wgErr) { console.warn("[WELCOME GUIDE]", _wgErr.message); }
+          return sendMainMenu(from);
+        }
+      }
+    } catch (_ftErr) { console.warn("[FIRST MESSAGE early]", _ftErr.message); }
+  }
+
   // ── REVIEWS (services/reviews.js) - runs before search / city / number replies,
   // so "⭐ Reviews" taps, star ratings and typed review comments are never taken
   // as a search, a city or a menu number. Returns false for anything else.
@@ -3691,6 +3745,12 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
         })
       })) return;
     } catch (err) { console.error("[SCHOOL APP INTERCEPT]", err.message); }
+    // ── SELLER TRIALS (services/sellerTrial.js) - Activate / pay taps, and taps a
+    // trial seller can't use yet (View & Quote, orders…) → masked Activate card.
+    try {
+      const { handleSellerTrialMessage } = await import("./sellerTrial.js");
+      if (await handleSellerTrialMessage({ from, action })) return;
+    } catch (err) { console.error("[SELLER TRIAL INTERCEPT]", err.message); }
     // ── ZIMQUOTE ASSURED (services/assuredDesk.js) - ⚡ Book a Service:
     // pay-first biker / delivery, plumber, electrician, groceries for family.
     // Owns zqa_* taps, "Request a Biker", typed answers while a booking is

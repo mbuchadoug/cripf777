@@ -175,6 +175,17 @@ async function tryAssuredMedia({ from, mediaId, filename, mime, caption }) {
   }
 }
 
+// Brand-new number whose FIRST message is a photo / document nobody is waiting
+// for → welcome + main menu (instead of silence). Existing users: unchanged.
+async function _zqWelcomeIfNew(from) {
+  try {
+    const UserSession = (await import("../models/userSession.js")).default;
+    if (await UserSession.exists({ phone: String(from || "").replace(/\D+/g, "") })) return false;
+    await handleIncomingMessage({ from, action: "", hasImage: false, imageUrl: null, imageCaption: "", rawText: "" });
+    return true;
+  } catch (e) { console.warn("[FIRST MESSAGE media]", e.message); return false; }
+}
+
 async function downloadMetaMediaAsText(mediaUrl) {
   const token = process.env.META_ACCESS_TOKEN;
 
@@ -400,7 +411,8 @@ console.log("Full msg:", JSON.stringify(msg, null, 2));
         console.error("[RIDER KYC CHECK ERROR]", err.message);
       }
 
-      // ── Unknown image context - ignore silently ─────────────────────────────
+      // ── Unknown image context - ignore silently (new numbers get the menu) ──
+      await _zqWelcomeIfNew(from);
       return;
     }
 
@@ -426,8 +438,9 @@ if (msg.type === "document") {
   // ZimQuote Assured: document for an open booking (quote, list, plan…)
   if (mediaId && await tryAssuredMedia({ from, mediaId, filename: msg.document?.filename || "document", mime: mimeType, caption: (msg.document?.caption || "").trim() })) return;
 
-  // Only handle PDFs - everything else ignored silently
+  // Only handle PDFs - everything else ignored silently (new numbers get the menu)
   if (mimeType !== "application/pdf") {
+    await _zqWelcomeIfNew(from);
     return;
   }
 
@@ -435,6 +448,7 @@ if (msg.type === "document") {
 
   // Only accept when school admin is in brochure-upload state
   if (!biz || biz.sessionState !== "school_admin_awaiting_brochure") {
+    await _zqWelcomeIfNew(from);
     return;
   }
 

@@ -110,7 +110,7 @@ function hararetime() {
   return Number.isFinite(h) ? h : 12;
 }
 function sellerName(s) { return String(s?.businessName || "Seller").trim(); }
-function sellerIsActive(s) { return !!s?.active && ["active", "trial"].includes(String(s?.subscriptionStatus || "active")); }
+function sellerIsActive(s) { return !!s?.active && s?.trialActive !== true && ["active", "trial"].includes(String(s?.subscriptionStatus || "active")); }
 
 // ── Safe senders (truncate to WhatsApp limits, never throw) ──────────────────
 const _btns = b => b.filter(Boolean).slice(0, 3).map(x => ({ id: String(x.id).slice(0, 256), title: cut(x.title, 20) }));
@@ -703,7 +703,8 @@ async function sellerStartPrice(ctx, reqId) {
   await setState(ctx.phone, `qd_sreply_${reqId}`, {}, { photoMarker: true });
   await say(ctx.from,
     `💵 *Your price for ${qRef(req)}*\n📝 ${cut(req.text, 400)}\n📍 ${[req.area, req.city].filter(Boolean).join(", ") || "-"}\n\n` +
-    `Type your prices in *one message*, e.g.\n_Cement 50kg $9.50 each, sand $45/m³, delivery $20, available today_\n\nOr send a *photo* of your quotation.`);
+    `Type *one item per line* - item x qty @ price:\n_Cement 50kg x 20 @ 9.50_\n_River sand 3m3 x 1 @ 45_\n_Delivery @ 20_\n_note: available today_\n\n` +
+    `We'll turn it into a neat quotation for you. You can also just type your price in words, or send a *photo* of your quotation.`);
   return true;
 }
 async function onSellerReply(ctx, reqId, txt) {
@@ -711,15 +712,39 @@ async function onSellerReply(ctx, reqId, txt) {
   const s = sellerOf(req, ctx.phone);
   await clearState(ctx.phone);
   if (!req || !s) return false;
-  await QuoteRequest.updateOne({ _id: reqId, "sellers.phone": s.phone },
-    { $set: { "sellers.$.replyText": txt.slice(0, 2000), "sellers.$.status": "replied", "sellers.$.replyAt": new Date(), lastActivityAt: new Date() } });
-  await logMsg(reqId, { from: "seller", to: "admin", phone: s.phone, name: s.name, text: txt });
   const sp = s.supplierId ? await SupplierProfile.findById(s.supplierId).lean().catch(() => null) : null;
+  // "item x qty @ price" lines → a table the admin can reuse + a PDF for the seller
+  const parsed = parseQuoteLines(txt);
+  let replyPdf = "";
+  if (parsed.lines.length) {
+    try {
+      const { generatePDF } = await import("../routes/twilio_biz.js");
+      const n = (req.sellers || []).findIndex(x => x.phone === s.phone) + 1;
+      const { filename } = await generatePDF({
+        type: "quote", number: `${qRef(req)}-S${n || 1}`, date: new Date(),
+        billingTo: `ZimQuote\nRequest ${qRef(req)}`,
+        notes: [parsed.notes, "Prices sent to ZimQuote"].filter(Boolean).join("\n"),
+        items: parsed.lines.map(l => ({ item: l.item, qty: l.qty, unit: l.unit, total: l.total })),
+        bizMeta: { name: sellerName(sp || s), logoUrl: sp?.logoUrl || "", address: [sp?.location?.area, sp?.location?.city].filter(Boolean).join(", "), _id: String(sp?._id || reqId), status: "quotation" }
+      });
+      if (SITE()) replyPdf = `${SITE()}/docs/generated/quotes/${filename}`;
+    } catch (e) { console.warn("[QDESK] seller PDF:", e.message); }
+  }
+  await QuoteRequest.updateOne({ _id: reqId, "sellers.phone": s.phone },
+    { $set: { "sellers.$.replyText": txt.slice(0, 2000), "sellers.$.status": "replied", "sellers.$.replyAt": new Date(), lastActivityAt: new Date(),
+              "sellers.$.replyLines": parsed.lines, "sellers.$.replyTotal": parsed.lines.length ? parsed.total : null,
+              "sellers.$.replyNotes": parsed.notes || "", "sellers.$.replyPdf": replyPdf } });
+  await logMsg(reqId, { from: "seller", to: "admin", phone: s.phone, name: s.name, text: txt, ...(replyPdf ? { media: replyPdf } : {}) });
+  if (replyPdf) {
+    try { await sendDocument(ctx.from, { link: replyPdf, filename: `${qRef(req)}-quote.pdf`, caption: `📄 Your quotation for ${qRef(req)} · ${money(parsed.total)}` }); } catch (_) {}
+  }
   await ask(ctx.from,
-    `✅ *Sent to ZimQuote* (${qRef(req)}). If the customer goes ahead, we'll connect you.` +
-    (sp && !sellerIsActive(sp) ? `\n\n💡 Activate your ZimQuote listing ($5/month) to get more requests like this.` : ""),
-    [{ id: `qd_schat_${reqId}`, title: "💬 Message ZimQuote" }]);
-  await toAdmins(`🏪 *Price from ${s.name}* · ${qRef(req)}\n📞 ${displayPhone(s.phone)}${sp && !sellerIsActive(sp) ? " · 💤 unpaid" : ""}\n\n"${cut(txt, 800)}"`, sellerReplyButtons(reqId, s));
+    `✅ *Sent to ZimQuote* (${qRef(req)})${parsed.lines.length ? `\n${parsed.lines.slice(0, 6).map(l => `• ${l.item} × ${l.qty} @ ${money(l.unit)} = ${money(l.total)}`).join("\n")}${parsed.lines.length > 6 ? `\n• …+${parsed.lines.length - 6} more` : ""}\n💵 *Total: ${money(parsed.total)}*` : ""}\n\nIf the customer goes ahead, we'll be in touch.`,
+    [{ id: `qd_schat_${reqId}`, title: "💬 Message ZimQuote" }, { id: `qd_sp_${reqId}`, title: "✏️ Change Prices" }]);
+  const lineTxt = parsed.lines.length
+    ? parsed.lines.slice(0, 10).map(l => `• ${l.item} × ${l.qty} @ ${money(l.unit)} = ${money(l.total)}`).join("\n") + `\n💵 Total: ${money(parsed.total)}${parsed.notes ? `\n🗒 ${cut(parsed.notes, 200)}` : ""}`
+    : `"${cut(txt, 800)}"`;
+  await toAdmins(`🏪 *Price from ${s.name}* · ${qRef(req)}\n📞 ${displayPhone(s.phone)}${sp && !sellerIsActive(sp) ? " · 💤 unpaid" : ""}\n\n${lineTxt}${deskLink(reqId) ? `\n\n🌐 ${deskLink(reqId)}` : ""}`, sellerReplyButtons(reqId, s));
   return true;
 }
 function sellerReplyButtons(reqId, s) {
@@ -787,6 +812,25 @@ export async function sendToSellers(reqId, supplierIds = [], { shareCustomerPhon
 async function notifySellerOfRequest(req, sp, { shareCustomerPhone, note }) {
   const phone = normPhone(sp.phone);
   const ref = qRef(req);
+  // Silent trial (services/sellerTrial.js): masked request + Activate; the full
+  // request (with Send-price buttons) is held and replayed once they pay.
+  if (sp?.trialActive === true) {
+    try {
+      const { holdForTrial } = await import("./sellerTrial.js");
+      const where0 = [req.area, req.city].filter(Boolean).join(", ") || "Zimbabwe";
+      const held = await holdForTrial(sp, {
+        kind: "request", ref, buyerPhone: shareCustomerPhone ? req.customerPhone : "", summary: req.text,
+        text: `📝 *New quote request via ZimQuote* (${ref})\n\n${cut(req.text, 500)}\n📍 ${where0}` +
+              (shareCustomerPhone ? `\n📞 Customer: ${displayPhone(req.customerPhone)}` : "") + (note ? `\n\n🗒 ${cut(note, 300)}` : "") +
+              `\n\nReply with your best price - ZimQuote will share it with the customer.`,
+        buttons: [{ id: `qd_sp_${req._id}`, title: "💵 Send my price" }, { id: `qd_sn_${req._id}`, title: "❌ Not available" }]
+      });
+      if (held) {
+        await QuoteRequest.updateOne({ _id: req._id, "sellers.supplierId": sp._id }, { $set: { "sellers.$.heldForTrial": true } }).catch(() => {});
+        return;
+      }
+    } catch (e) { console.warn("[QDESK] trial hold:", e.message); }
+  }
   const itemsLine = (req.items || []).length
     ? req.items.slice(0, 4).map(i => `${i.name}${i.qty > 1 ? ` x${i.qty}${i.unit ? " " + i.unit : ""}` : ""}`).join(", ") + (req.items.length > 4 ? ` +${req.items.length - 4} more` : "")
     : cut(req.text, 200);
@@ -888,10 +932,13 @@ export function parseQuoteLines(text = "") {
 function quoteDeliveryItems(req, q, qi) {
   const id = String(req._id);
   const answered = !!q.response;
+  const payBtn = q.payRef && !answered ? { id: `zqp_pay_${q.payRef}`, title: `💳 Pay ${money(q.total)}`.slice(0, 20) } : null;
   return [{
     type: "doc", link: q.pdfUrl, filename: q.filename || `${q.number}.pdf`,
-    caption: `📄 Quotation ${q.number}${q.kind === "seller" && q.sellerName ? ` - ${q.sellerName}` : " - ZimQuote"}`,
-    text:
+    caption: `📄 Quotation ${q.number}${q.plain ? "" : q.kind === "seller" && q.sellerName ? ` - ${q.sellerName}` : " - ZimQuote"}`,
+    text: q.caption
+      ? `${q.caption}\n\n💵 *Total: ${money(q.total)}*${payBtn ? "\nTap *Pay* to pay with EcoCash or OneMoney." : ""}`
+      :
       `🧾 *Your quotation is ready* (${qRef(req)})\n\n` +
       q.lines.slice(0, 8).map(l => `• ${l.item} × ${l.qty} = ${money(l.total)}`).join("\n") +
       (q.lines.length > 8 ? `\n• … +${q.lines.length - 8} more (see PDF)` : "") +
@@ -899,14 +946,24 @@ function quoteDeliveryItems(req, q, qi) {
       (answered ? "" : `\n\nHappy with it?`),
     buttons: answered
       ? [{ id: `qd_chat_${id}`, title: "💬 Message us" }]
-      : [{ id: `qd_acc_${id}_${qi}`, title: "✅ Accept" }, { id: `qd_chat_${id}`, title: "💬 Ask a question" }, { id: `qd_dec_${id}_${qi}`, title: "❌ No thanks" }]
+      : [payBtn || { id: `qd_acc_${id}_${qi}`, title: "✅ Accept" }, { id: `qd_chat_${id}`, title: "💬 Ask a question" }, { id: `qd_dec_${id}_${qi}`, title: "❌ No thanks" }]
   }];
 }
 
-export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimquote", supplierId = null, sellerNameOverride = "", send = true } = {}) {
+export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimquote", supplierId = null, sellerNameOverride = "", send = true,
+                                                 markupPct = 0, plain = false, caption = "", payButton = false } = {}) {
   const req = await getReq(reqId);
   if (!req) throw new Error("Request not found");
   if (!lines?.length) throw new Error("Add at least one line with a price.");
+  // Markup: added to every unit price (e.g. 15 → +15%). The customer only sees the result.
+  const mk = Math.max(0, Math.min(500, Number(markupPct) || 0));
+  if (mk) {
+    lines = lines.map(l => {
+      const unit = Math.round((Number(l.unit) || 0) * (1 + mk / 100) * 100) / 100;
+      const qty = Number(l.qty) || 1;
+      return { ...l, qty, unit, total: Math.round(qty * unit * 100) / 100 };
+    });
+  }
   let sp = null;
   if (kind === "seller" && isObjId(supplierId)) sp = await SupplierProfile.findById(supplierId).lean().catch(() => null);
   const sellerEntry = sp ? (req.sellers || []).find(x => String(x.supplierId) === String(sp._id)) : null;
@@ -922,7 +979,9 @@ export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimq
   }
   const total = Math.round(lines.reduce((s, l) => s + (Number(l.total) || Number(l.qty) * Number(l.unit) || 0), 0) * 100) / 100;
 
-  const bizMeta = kind === "seller"
+  const bizMeta = plain
+    ? { name: "Quotation", logoUrl: "", address: "", _id: String(req._id), status: "quotation" }      // no logo / company details
+    : kind === "seller"
     ? {
         name: sellerLabel, logoUrl: sp?.logoUrl || "",
         address: [
@@ -950,8 +1009,18 @@ export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimq
   const pdfUrl = `${SITE()}/docs/generated/quotes/${filename}`;
   const quote = {
     number, kind, supplierId: sp?._id || null, sellerName: sellerLabel, lines, notes, total,
-    currency: "USD", pdfUrl, filename, createdAt: new Date(), sentAt: send ? new Date() : null, deliveryPending: false
+    currency: "USD", pdfUrl, filename, createdAt: new Date(), sentAt: send ? new Date() : null, deliveryPending: false,
+    caption: String(caption || "").trim().slice(0, 900), markupPct: mk, plain: !!plain, payRef: ""
   };
+  // 💳 Pay button: an EcoCash / OneMoney payment request for the total (services/zqPayments.js)
+  if (payButton && total > 0) {
+    try {
+      const { createPaymentRequest } = await import("./zqPayments.js");
+      const pr = await createPaymentRequest({ phone: req.customerPhone, amount: total, purpose: "other",
+        description: `Quotation ${number}`, orderRef: number, name: req.customerName || "", requestedBy: "quote desk" });
+      quote.payRef = pr.reference;
+    } catch (e) { console.warn("[QDESK] pay button:", e.message); }
+  }
   if (house) {
     try {
       const booked = await bookQuote({ house, number, customerPhone: req.customerPhone, customerName: req.customerName || "", lines, notes, ref: qRef(req) });

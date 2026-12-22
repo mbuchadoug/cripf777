@@ -1,132 +1,132 @@
-# ZimQuote Assured: Book a Service (Phase 1)
+# ZimQuote: Book a Service + Seller Trials + Quote Desk upgrade + first-message menu
 
-What this adds: biker / delivery, plumber, electrician and grocery shopping, all done the same way:
-**the customer asks → you set the price → the customer pays (EcoCash or card) → you assign someone → done.**
+This zip contains everything from the earlier "Book a Service" deliveries plus this round. Copy the files over the server copies (same paths), then run:
 
-The customer only ever deals with ZimQuote.
-
-## Files (copy over the server copies, same paths)
-
-| File | New / changed | What |
-|---|---|---|
-| `models/assuredJob.js` | NEW | One booking: request, price, payment, partner, payout, history |
-| `services/assuredDesk.js` | NEW | All chatbot screens (customer, admin, partner), payments, reminders |
-| `routes/assuredAdmin.js` | NEW | Web **✅ Jobs Desk** at `/zq-admin/jobs` |
-| `services/chatbotEngine.js` | changed (+9 lines) | One hook, next to the school-applications hook |
-| `services/metaMenus.js` | changed | "⚡ Book a Service" replaces "🏍️ Request a Biker" and sits near the top; "📧 Business Email" removed from the main menus (still in My Store); Schools & Tutors now above My Orders |
-| `routes/supplierAdmin.js` | changed (+4 lines) | Import, sidebar link "✅ Jobs Desk", route registration |
-| `routes/meta_webhook.js` | changed (+2 hooks) | Photos / documents for an open booking go to that booking (see note below) |
-
-> **`meta_webhook.js` note:** I built this from the most recent copy I have, from **5 December** (the one with ZimQuote Mail attachments). If you've changed `meta_webhook.js` on the server since then, **don't overwrite it**. Either send me your current file, or add the 3 small pieces yourself; each is marked "ZimQuote Assured":
-> 1. the `tryAssuredMedia()` helper (just above `downloadMetaMediaAsText`)
-> 2. one line after the Mail line in the **image** section
-> 3. one line after the Mail line in the **document** section
->
-> Without the hook, everything else still works; customers just aren't asked for photos (text replies still go through).
-
-Then run:
 ```
 cd /var/www/cripf777 && pm2 restart cripfcnt
 ```
-You don't need any new packages or `.env` changes. It uses your existing Paynow (`services/paynow.js`, `PAYNOW_MERCHANT_EMAIL`), Stripe (`STRIPE_SECRET_KEY`) and admin alert numbers.
 
-## How the customer uses it
+There are no new packages and no new `.env` keys are required.
 
-Menu → **⚡ Book a Service**, then pick one:
-- 🏍️ **Biker / Delivery**: "Where from?" (they can type *Avondale to Borrowdale* in one go), then "What and when?". That's 2 messages.
-- 🔧 **Plumber** / ⚡ **Electrician**: "What needs fixing?", then "Where and when?".
-- 🛒 **We Buy Groceries**: [🧺 Hampers] opens your existing grocery shop; [📝 My Own List] asks what to buy, then who to deliver to (them or someone else: name, phone, area).
-- 📋 **My Bookings**: track a booking, pay, or rate it.
+## ⚠️ Read first: 4 files built from older copies
 
-The request is saved and they're told "you'll get your price in a few minutes".
+I didn't have today's server versions of these, so they're built from the newest copies I had:
 
-When you price it, they get **💰 Your price is ready, $6.00** with:
-- Zimbabwe number: [📱 EcoCash $6.00] [💳 Card / Other No.] [❌ No Thanks]. One tap sends the PIN prompt.
-- Number abroad (diaspora): [💳 Card $60.00] [📱 EcoCash Number] [❌ No Thanks].
+| File | My copy is from |
+|---|---|
+| `services/quoteDesk.js` | 11 Dec |
+| `routes/quoteDeskAdmin.js` | 11 Dec |
+| `models/quoteRequest.js` | 11 Dec |
+| `routes/meta_webhook.js` | 5 Dec |
 
-After paying they get a receipt. When you assign someone they get "Your rider is booked: Tafara, 077…", then [✅ Received] and a ⭐ rating.
+If you've changed any of them since those dates, **don't overwrite**. Send me your current file and I'll apply the changes to it. Every change is marked with a comment (`ZimQuote Assured`, `Silent trial`, `sellerTrial`, `Markup`, `Pay button`), so they're easy to find.
 
-The old "Request a Biker" buttons, rider-group links and typed words ("delivery", "need a biker", "courier") all open the new pay-first flow. Registered riders typing "rider" still get their Rider Menu.
+All other files were built from the copies you uploaded today.
 
-## Photos, documents and chatting
+## Files
 
-- **After a request**, the customer is asked: "📷 Have a photo or document? (optional) Send up to 4 now… No photos? No problem." Skipping means doing nothing.
-- **Each photo or document** is saved privately on the server and attached to the booking:
-  - Admins who've chatted in the last 24h get the photo on WhatsApp.
-  - Everyone gets one summary: "📎 ZQA-7K3F · customer sent 3 files" with [💬 Reply] [💲 Set Price] [📄 Open Job].
-  - The customer gets one "📷 Got 3 files" reply per batch, not one per photo.
-- **Accepted:** JPG, PNG, WEBP, PDF, Word, Excel and text files, up to 16 MB each and 10 per booking. Videos are politely refused.
-- **Asking the customer something:** tap **💬 Ask Customer / Reply** on WhatsApp (or use the box on the job's web page) and type, e.g. "Please send a photo of the geyser". The customer just replies with text, photos or documents, and it comes back to you with [💬 Reply] [💲 Set Price].
-- **Paying:** after you send the price, the customer taps Pay, or simply replies **ok** / **yes** / **pay** to get the Pay buttons. If they ask "can you do 20?", that comes to you; tap **💲 Change Price**.
-- **Leaving the conversation:** typing **menu** (or tapping any other button) ends it. Typing **cancel** shows the booking with its buttons.
-- **On the web:** every job page has a **💬 Messages & files** panel with photos inline, documents as links and a send box. The desk list shows 📎 for files and 💬 when the customer replied.
-- **Optional `.env`:**
-  - `ZQ_ASSURED_MAX_FILES=10` changes the per-booking limit.
-  - `ZQ_ASSURED_FILES_DIR=/var/www/cripf777/private/assured` (the default) is where files are stored. They're never public.
+| File | What changed |
+|---|---|
+| `services/sellerTrial.js` | **NEW** - silent seller trials, masked leads, $10/$80 EcoCash activation |
+| `services/assuredDesk.js`, `models/assuredJob.js`, `routes/assuredAdmin.js` | Book a Service (unchanged this round) |
+| `services/chatbotEngine.js` | First-message menu moved to the very top; seller-trial hook; orders to trial sellers are held |
+| `services/metaMenus.js` | "🔓 Activate Plan" for trial sellers (main menu, business menu, My Store) |
+| `services/sellerChat.js` | Buyers see ZimQuote's line instead of a trial seller's phone and address; quote requests, orders, enquiries and bookings to trial sellers are held |
+| `services/supplierNotifications.js` | Profile views: masked for trial sellers and tutors |
+| `services/tutorSearch.js` | Trial tutors: enquiries held, contact shown as ZimQuote |
+| `services/supplierSearch.js` | No phone or website in results for trial sellers |
+| `services/quoteDesk.js` | Sellers price in simple lines and get their own PDF; markup, plain PDF, caption and 💳 Pay button; trial sellers masked |
+| `routes/quoteDeskAdmin.js` | 🔎 Find sellers (search, filters, tick boxes); seller price tables; quote-form extras |
+| `routes/supplierAdmin.js` | 🧪 Trial / ⏹ End trial (bulk and per seller); trial filter and badge; Manual Activation ends a trial; ✅ Jobs Desk link |
+| `routes/meta_webhook.js` | Photos and documents for bookings; a new number's first photo or document gets the menu |
+| `models/supplierProfile.js` | Trial fields |
+| `models/quoteRequest.js` | Seller price lines and PDF; quote caption, markup, plain and Pay fields |
 
-## How you (admin) run it on WhatsApp
+## 1. Every new number gets the main menu
 
-1. **New request alert** has the buttons [💲 Set Price] [💬 Ask Customer] [❌ Can't Do]. Tap Set Price, then tap a price, or type `6` or `45 includes parts`. For a route you've priced before, it shows "Last time: $5".
-2. **PAID alert** has [👷 Assign Partner]. Pick a ZimQuote rider or plumber or a partner you've used before, then tap their pay (70% / 80% / Skip). Or type `Tafara 0772123456 4.5` (name, number, pay).
-3. The partner gets the job with the customer's number and **their pay only**, never your price, plus a [✅ Job Done] button. They can also reply `done ZQA-7K3F`.
+Whatever a brand-new person sends first, they get the welcome guide and the main menu. That includes "hi", "delivery", "cement", "1", a voice note, a sticker, a photo or a document.
 
-Commands you can type any time:
-- `jobs`
-- `price 7K3F 6`
-- `assign 7K3F Tafara 0772123456 4.5`
-- `done 7K3F`
-- `job 7K3F`
+It now runs **before every other handler**, so nothing can catch it first.
 
-Reminders: if a request isn't priced within 10 minutes, or a paid job isn't assigned within 15 minutes, you get one reminder.
+Left alone on purpose, so your marketing keeps working:
+- shared smart links (ZQ:…, school, group and seller links) and the "Quote" / "Bikers" link words
+- button taps
+- people you registered yourself (sellers, schools, riders)
 
-## Web: ✅ Jobs Desk (`/zq-admin/jobs`)
+## 2. Book a Service: partner is optional
 
-- **Tabs:** Needs you (to price, to assign, refunds) · Awaiting payment · In progress · Done · Closed · All.
-- **Figures:** paid this month, margin this month, owed to partners.
-- **On each job:** set or change the price, resend it, check the payment, mark paid (cash), assign or reassign, mark done, decline, mark refunded, set the partner's pay, and add a note. Each job also shows its full history.
-- **➕ New Request:** for customers who phone you. Add a price and they get the Pay card straight away.
-- **💵 Partner Payouts:** what you owe each partner, with a [Mark paid] button.
+You don't have to assign anyone; **✅ Mark Done** works on any paid job. When you do assign, pick one of:
+- a ZimQuote rider, plumber or electrician (from the list)
+- someone you've used before
+- anyone you type, e.g. `Tafara 0772123456 4.5`
 
-## Delivery outside WhatsApp's 24-hour window
+## 3. Seller trials (silent), like schools
 
-Messages to someone who hasn't chatted in 24h use your **already-approved** template `zq_ride_update` (reference + one line):
-- Customers get "…Reply PAY to pay".
-- Admins get "…Reply: price 7K3F 6".
-- Partners get "…Reply DONE ZQA-7K3F".
+**Admin → Suppliers:**
+- Tick sellers → **🧪 Trial selected**. Use **⏹ End trial** to switch it off.
+- Filter: *🧪 On trial* / *💰 Paid*.
+- Each seller's page has a **🧪 Trial** button, which shows how many leads are waiting.
+- A **🎁 Manual Activation** also ends the trial.
 
-There's no new template to submit.
+Nothing is ever sent to the seller when you switch a trial on or off.
 
-## Optional `.env` switches
+**A trial seller is listed:** they're searchable and their smart link works. But:
+- **Buyers** see "📞 ZimQuote 0789 901 058" instead of the seller's number, and no address (set `ZQ_SUPPORT_PHONE` to change the number).
+- **Every lead is masked.** Quote requests, smart-link quotes, orders, bookings, enquiries and tutor enquiries arrive as "🔒 Customer enquiry waiting · 077 *** **67 · 12 words hidden" with **[🔓 Activate & View]**. Outside 24h this uses the approved `supplier_new_request_v2` template, with its button pointing to Activate.
+- **Profile views** show masked numbers. The real list comes after they pay.
+- **Taps that would show a customer** (View & Quote, Enter Prices, Accept order, My Orders, Upgrade Plan…) open the Activate card instead.
+- **Their menus** start with **🔓 Activate Plan**.
 
-```
-ZQ_ASSURED_DELIVERY=0            # put "Request a Biker" back to the old rider-auction flow
-ZQ_ASSURED_ADMIN_PHONES=263771446827,263789901058   # who prices / assigns (default = admin alert numbers)
-ZQ_ASSURED_CARD=0                # hide card payments
-ZQ_ASSURED_RETURN_URL=https://zimqoute.co.zw/      # page after a card payment
-```
+**Activate:** the card shows "📬 3 customers waiting" with **[📅 $10 / month] [📆 $80 / year]**. Then **[📱 Pay 0772…]** sends the EcoCash/OneMoney PIN prompt. On payment:
+- the listing is active (basic, 30 or 365 days) and the linked business is upgraded
+- the trial switches off
+- the seller gets a receipt, **the list of people who viewed them, and every held lead in full, with its buttons** (Accept, Enter Prices…)
+- you get a WhatsApp alert, and the payment shows in Payments (`SupplierSubscriptionPayment`, reference `ZQS-…`)
 
-## Payments: safety
+You're told when a trial seller gets a lead, opens Activate, or pays (via Live Activity and your admin alerts).
 
-- **EcoCash / OneMoney** goes to ZimQuote's own Paynow. It's checked every 10s for 3 minutes, and a background check runs every 2 minutes, so a pm2 restart mid-payment never loses a paid booking.
-- **Card** uses Stripe Checkout and is confirmed by checking the session (polled for 15 minutes, then every 2 minutes for 24h). No webhook change is needed. The session carries `metadata.type = "zq_assured"`; your existing Stripe webhook can ignore it.
-- **Refunds** are done by you (EcoCash or Stripe dashboard). Tap **💸 Mark Refunded** and the customer is told.
+Prices are adjustable: `ZQ_SELLER_MONTHLY=10`, `ZQ_SELLER_ANNUAL=80`. Your normal plan list (Basic $50/yr etc.) is unchanged for non-trial sellers.
+
+## 4. Quote Desk: forward to sellers, they price, you mark up and send
+
+**On the web (`/zq-admin/quote-desk/<request>`):**
+1. **🔎 Find sellers on ZimQuote:** search by product, name, category, area or phone. Filter by All / ✅ Paid / Listed / 💤 Inactive / 🧪 Trial. Tick (or "Tick all"), add a note, then **📤 Send to ticked sellers**.
+2. **Sellers price simply.** They tap **💵 Send my price** and type one item per line, e.g. `Cement 50kg x 20 @ 9.50` / `Delivery @ 20` / `note: available today`.
+   - They instantly get **their own PDF** quotation and a summary, with **[💬 Message ZimQuote] [✏️ Change Prices]**.
+   - Free text and photos still work.
+   - 🧪 Trial sellers only see a masked request with Activate.
+3. **You get it on WhatsApp and the web as a table:** items, qty, prices, total and the seller's PDF. Tap **⬇ Use these prices** to drop them into the quote builder. Seller messages and questions also come to you (existing chat).
+4. **Make the quotation:**
+   - edit the lines
+   - **Your markup %**, applied per item; the preview shows what the customer pays
+   - **📄 Plain PDF** (no logo or company details), or your ZimQuote branding as before
+   - **Message sent with the PDF**: your own caption
+   - **💳 Add Pay button**: the customer gets [💳 Pay $241.60]
+   - then **📤 Create PDF & send**, or **📄 Create PDF only** to check first
+5. **The customer receives** the PDF, your message with the total, and **[💳 Pay $X] [💬 Ask a question] [❌ No thanks]**.
+   - Pay uses your existing EcoCash payment requests (`zqPayments`), and you're alerted when it's paid.
+   - The quote list shows "💳 Pay button: requested / 💰 Paid".
+   - The Pay button needs a Zimbabwe EcoCash/OneMoney number; for anyone else the quote is sent without it.
 
 ## Tested before delivery
 
-- **82 + 42 automated checks, all passed** (the 42 cover photos, documents and chat). Covered:
-  - delivery, plumber and diaspora-groceries flows
-  - admin pricing by button and by typed command
-  - template fallback
-  - EcoCash success, failure and retry
-  - card payment
-  - assign by list, typed or web, with payout and margin
-  - partner done, rating, cancel, refund and decline
-  - cash payments
-  - the delivery switch
-  - menu and button escapes
-  - reminders
-  - WhatsApp limits (buttons ≤20 chars, rows ≤24, ≤10 rows, no newlines in template values)
-- **28 web desk checks, all passed.**
-- **Model** validated with real Mongoose.
-- **Syntax:** all files parse (`acorn --ecma2024 --module`).
-- **Line endings:** CRLF kept on the 3 existing files.
+All of these ran in a test setup that simulates WhatsApp, EcoCash and the database.
+
+- **Book a Service:** 82 checks, all pass.
+- **Photos, documents and chat:** 42 checks, all pass.
+- **Jobs desk (web):** 28 checks, all pass.
+- **Seller trials + Quote Desk:** 52 checks, all pass.
+  - Trials: bulk trial, silent, masked leads, held + replayed, $80 payment, revert / unlock.
+  - Quote Desk: trial seller masked, seller lines → PDF, markup, plain PDF, caption + Pay button.
+- **Quote Desk web page:** 11 checks, all pass. Covered the seller finder (search, filters, tick boxes), price tables, markup + Pay on send, and quote list status.
+- **Models:** validated with real Mongoose (supplierProfile, quoteRequest, assuredJob).
+
+The engine, menus, `sellerChat` and `supplierAdmin` changes are too large to run in that setup. They were parse-checked and reviewed line by line instead.
+
+All files parse (`acorn --ecma2024 --module`), and line endings are kept on every existing file.
+
+**Please check live after deploying:**
+1. Message the bot from a brand-new number.
+2. Trial a test seller and send them an enquiry.
+3. Pay $10 for that seller from a test EcoCash line.
+4. Forward a quote request to a seller, price it, and send a marked-up quote with a Pay button.
