@@ -52,9 +52,28 @@ function _timestamp() {
 // masked and enquiries are held behind the $100/year activation (masked
 // preview + EcoCash unlock). Paid and inactive schools are NOT affected.
 // Returns null when the alert number's school is not on a locked trial.
+// The fan-out wrappers below already hold the school, so they leave a short
+// hint (alert number + label → school) and the trial check uses that school
+// directly instead of guessing it from the number - a number shared by several
+// schools (or an admin line) can no longer pick the wrong school.
+const _schoolHint = new Map();
+function _hintSchool(phone, label, school) {
+  if (!school || !school._id) return;
+  _schoolHint.set(`${_normalizeZimPhone(phone)}|${label}`, { at: Date.now(), school });
+  if (_schoolHint.size > 3000) _schoolHint.clear();
+}
 async function _trial(schoolPhone, schoolName) {
   try {
     const m = await import("./schoolApplicationLeads.js");
+    const h = _schoolHint.get(`${_normalizeZimPhone(schoolPhone)}|${schoolName}`);
+    if (h && Date.now() - h.at < 60000) {
+      let s = h.school;
+      // A trimmed (projected) school doc can't say whether it's on trial - reload it
+      if (!("trialActive" in s) && !("applicationsAccess" in s)) {
+        try { s = (await (await import("../models/schoolProfile.js")).default.findById(s._id).lean()) || s; } catch (_) {}
+      }
+      return (await m.isContactsLocked(s)) ? { school: s, m } : null;
+    }
     const r = await m.lockForNotifyPhone(schoolPhone, schoolName);
     return r && r.locked && r.school ? { school: r.school, m } : null;
   } catch (_) { return null; }
@@ -114,6 +133,7 @@ async function _notifyAll(school, notifyFn) {
   const extra  = Array.isArray(school.notificationContacts) ? school.notificationContacts : [];
   const phones = [...new Set([school.phone, ...extra])].filter(Boolean);
 
+  for (const phone of phones) _hintSchool(phone, school.schoolName, school);
   await Promise.allSettled(phones.map(phone => notifyFn(phone)));
 }
 
@@ -481,7 +501,9 @@ export function schoolBranchPhones(school, branch) {
 
 async function _notifyBranch(school, branch, fn) {
   const label = schoolBranchLabel(school, branch);
-  await Promise.allSettled(schoolBranchPhones(school, branch).map(p => fn(p, label)));
+  const phones = schoolBranchPhones(school, branch);
+  for (const p of phones) _hintSchool(p, label, school);
+  await Promise.allSettled(phones.map(p => fn(p, label)));
 }
 
 // "Branch opened" alert. Throttled per parent+branch (30 min) so a parent

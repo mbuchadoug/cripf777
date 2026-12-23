@@ -1,6 +1,6 @@
 import { Router } from "express";
 import GroceryOrder from "../models/groceryOrder.js";
-import { ZONES, SERVICE_MIN, SERVICE_PCT } from "./groceryCatalogue.js";
+import { ZONES, SERVICE_MIN, SERVICE_PCT, townFee } from "./groceryCatalogue.js";
 
 const router = Router();
 
@@ -54,7 +54,17 @@ router.post("/grocery/orders/:ref/quote", async (req, res) => {
 
   goods = Math.round(goods * 100) / 100;
   const serviceFee = Math.max(SERVICE_MIN, Math.round(goods * SERVICE_PCT * 100) / 100);
-  const deliveryFee = ZONES[order.delivery.zone]?.fee || 0;
+  // Other towns: recompute the bus fee on the final basket. body.deliveryFee overrides (any zone).
+  let deliveryFee = ZONES[order.delivery.zone]?.fee || 0;
+  if (order.delivery.zone === "town") {
+    const tf = townFee(order.delivery.town, order.items, goods);
+    if (tf) {
+      deliveryFee = tf.fee;
+      order.delivery.boxes = tf.boxes; order.delivery.weightKg = tf.kg; order.delivery.feeParts = tf.parts;
+      order.markModified("delivery");
+    }
+  }
+  if (req.body.deliveryFee != null && !isNaN(Number(req.body.deliveryFee))) deliveryFee = Math.max(0, Math.round(Number(req.body.deliveryFee) * 100) / 100);
   order.amounts.goods = goods;
   order.amounts.serviceFee = serviceFee;
   order.amounts.deliveryFee = deliveryFee;
@@ -74,7 +84,7 @@ router.post("/grocery/orders/:ref/quote", async (req, res) => {
 
 /* ── Update fulfilment status / rider / proof of delivery ────────────────── */
 router.post("/grocery/orders/:ref/status", async (req, res) => {
-  const { status, rider, proofUrl, note } = req.body || {};
+  const { status, rider, proofUrl, note, bus } = req.body || {};
   const allowed = ["received","quote_pending","awaiting_payment","paid",
                    "shopping","out_for_delivery","delivered","cancelled"];
   const order = await GroceryOrder.findOne({ reference: req.params.ref });
@@ -82,13 +92,15 @@ router.post("/grocery/orders/:ref/status", async (req, res) => {
   if (status && allowed.includes(status)) order.fulfilment.status = status;
   if (rider != null) order.fulfilment.rider = rider;
   if (proofUrl != null) order.fulfilment.proofUrl = proofUrl;
+  // Other towns: bus company / departure / waybill, shown to the customer with the update
+  if (bus != null) { order.delivery.bus = String(bus).slice(0, 200); order.markModified("delivery"); }
   order.pushTimeline(status || "update", note || "");
   await order.save();
   res.json({ order });
   // Tell the customer on WhatsApp (shopping / on the way / delivered / cancelled)
   if (status) {
     import("../services/groceryBot.js")
-      .then(m => m.notifyGroceryStatus(order, status, { rider: rider || "", note: note || "" }))
+      .then(m => m.notifyGroceryStatus(order, status, { rider: rider || "", note: [order.delivery.zone === "town" && bus ? `🚌 ${bus} - collect at the ${order.delivery.townName} bus terminus with ID.` : "", note || ""].filter(Boolean).join(" ") }))
       .catch(() => {});
   }
 });

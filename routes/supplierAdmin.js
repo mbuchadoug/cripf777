@@ -100,6 +100,8 @@ async function _loadStaffModules() {
 
 
 const router = express.Router();
+// Shown in "pm2 logs cripfcnt" at start-up - proves this copy is the one running
+console.log("[SUPPLIER ADMIN] loaded: bulk Trial / End trial buttons (v2026-12-23)");
 
 
 

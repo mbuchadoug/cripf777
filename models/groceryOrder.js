@@ -41,7 +41,14 @@ const GroceryOrderSchema = new mongoose.Schema({
   },
 
   delivery: {
-    zone:     { type: String, enum: ["cbd", "mid", "outer", "collect"], required: true },
+    zone:     { type: String, enum: ["cbd", "mid", "outer", "collect", "town"], required: true },
+    // Other towns (zone "town"): sent by bus from Harare, recipient collects at the bus terminus
+    town:     { type: String, default: "" },          // key, e.g. "mutare"
+    townName: { type: String, default: "" },          // "Mutare"
+    boxes:    { type: Number, default: 0 },
+    weightKg: { type: Number, default: 0 },
+    feeParts: { type: mongoose.Schema.Types.Mixed, default: null },   // { base, transport, risk }
+    bus:      { type: String, default: "" },          // bus company / departure / waybill (admin fills in)
     area:     { type: String, default: "" },     // suburb / township
     address:  { type: String, default: "" },     // house / street or description
     landmark: { type: String, default: "" },     // Zimbabwe reality: landmarks > addresses

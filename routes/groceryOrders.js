@@ -3,7 +3,7 @@ import crypto from "crypto";
 import Stripe from "stripe";
 import paynow from "../services/paynow.js";           // reuse your existing Paynow service
 import GroceryOrder from "../models/groceryOrder.js";
-import { priceOrder, CATALOGUE, ZONES } from "./groceryCatalogue.js";
+import { priceOrder, CATALOGUE, ZONES, townsForClient, TOWN_FEES, NO_TRAVEL, itemWeightKg, MIN_TOWN } from "./groceryCatalogue.js";
 
 const router = Router();
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
@@ -22,8 +22,9 @@ router.use((req, res, next) => {
 
 /* ── Public catalogue (so the site and server share one price list) ──────── */
 router.get("/catalogue", (_req, res) => {
-  const items = Object.entries(CATALOGUE).map(([sku, [name, unit, price]]) => ({ sku, name, unit, price }));
-  res.json({ items, zones: ZONES });
+  const items = Object.entries(CATALOGUE).map(([sku, [name, unit, price]]) => ({ sku, name, unit, price, kg: itemWeightKg(sku), noTravel: NO_TRAVEL.has(sku) }));
+  // towns + townFees let the website show the same bus-to-town fee the server charges
+  res.json({ items, zones: ZONES, towns: townsForClient(), townFees: { ...TOWN_FEES, MIN_TOWN } });
 });
 
 /* ── Create an order (guest, no auth). Server prices everything. ──────────── */
@@ -38,10 +39,15 @@ router.post("/order", async (req, res) => {
       return res.status(400).json({ error: "Please choose a delivery zone." });
     }
 
-    const priced = priceOrder(items, delivery.zone);
+    const isTown = delivery.zone === "town";
+    if (isTown && (!recipient.name || !recipient.phone)) {
+      return res.status(400).json({ error: "Please enter the name and phone number of the person collecting in town." });
+    }
+    const priced = priceOrder(items, delivery.zone, { town: delivery.town });
     if (priced.errors.length) {
       return res.status(400).json({ error: priced.errors[0], errors: priced.errors });
     }
+    const tf = priced.town || null;
 
     const reference = `GRO-${crypto.randomUUID()}`;
     const order = await GroceryOrder.create({
@@ -59,8 +65,9 @@ router.post("/order", async (req, res) => {
       },
       delivery: {
         zone: delivery.zone,
-        area: String(delivery.area || "").slice(0, 80),
-        address: String(delivery.address || "").slice(0, 160),
+        ...(tf ? { town: tf.town.key, townName: tf.town.name, boxes: tf.boxes, weightKg: tf.kg, feeParts: tf.parts } : {}),
+        area: tf ? `Collect in ${tf.town.name} (bus)` : String(delivery.area || "").slice(0, 80),
+        address: tf ? `${tf.town.name} bus terminus - we confirm the bus and collection point` : String(delivery.address || "").slice(0, 160),
         landmark: String(delivery.landmark || "").slice(0, 160),
         geo: { lat: delivery.lat ?? null, lng: delivery.lng ?? null },
         notes: String(delivery.notes || "").slice(0, 240)
@@ -69,7 +76,8 @@ router.post("/order", async (req, res) => {
       hasCustomItems: priced.hasCustomItems,
       amounts: priced.amounts,
       fulfilment: { status: priced.hasCustomItems ? "quote_pending" : "received", timeline: [
-        { at: new Date(), event: "created", note: priced.hasCustomItems ? "Has custom items - needs quote" : "Order received" }
+        { at: new Date(), event: "created", note: (priced.hasCustomItems ? "Has custom items - needs quote" : "Order received") +
+          (tf ? ` · bus to ${tf.town.name}: ${tf.boxes} box(es) ~${tf.kg}kg · fee $${tf.fee} (base $${tf.parts.base} + bus $${tf.parts.transport} + risk $${tf.parts.risk})` : "") }
       ] }
     });
 
@@ -78,6 +86,7 @@ router.post("/order", async (req, res) => {
       amounts: priced.amounts,
       payableNow: priced.payableNow,
       hasCustomItems: priced.hasCustomItems,
+      ...(tf ? { town: { name: tf.town.name, boxes: tf.boxes, kg: tf.kg, fee: tf.fee, parts: tf.parts } } : {}),
       message: priced.hasCustomItems
         ? "We'll confirm the price of your custom items on WhatsApp, then send you a payment link."
         : "Order created. Choose how you'd like to pay."

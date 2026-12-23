@@ -368,7 +368,7 @@ export async function lockForNotifyPhone(schoolPhone, label = "") {
     const School = await _School();
     const v = _variants(me);
     const cands = await School.find({
-      $or: [{ phone: { $in: v } }, { notificationContacts: { $in: v } },
+      $or: [{ phone: { $in: v } }, { notificationContacts: { $in: v } }, { "applicationForm.notifyPhone": { $in: v } },
             { "branches.contactPhone": { $in: v } }, { "branches.notificationContacts": { $in: v } }]
     }).limit(10).lean();
     const lbl = String(label || "").toLowerCase();

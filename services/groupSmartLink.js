@@ -74,7 +74,13 @@ async function _armGroupList(from, type, ids, biz = null, saveBiz = null) {
           "tempData.sfaqState": "", "tempData.sfaqBranchId": "",
           "tempData.schoolSearchActive": "", "tempData.schoolResultIds": "",
           "tempData.tutorSearchActive": "", "tempData.instSearchActive": "",
-          "tempData.schoolEnquiryState": "", "tempData.enquirySchoolId": ""
+          "tempData.schoolEnquiryState": "", "tempData.enquirySchoolId": "",
+          // Opening a group link is a fresh choice: a half-typed Request Sellers
+          // / order from earlier must not swallow the number they reply with
+          // (same keys services/sellerSearchList.js clears on a new search).
+          "tempData.buyerRequestState": "", "tempData.buyerRequestMode": "",
+          "tempData.pendingBuyerRequest": "", "tempData.orderState": "",
+          "tempData.pendingQuoteReply": ""
         }
       },
       { upsert: true }
@@ -98,7 +104,29 @@ async function _armGroupList(from, type, ids, biz = null, saveBiz = null) {
       }
     } catch (_) {}
   }
+  // Snapshot of the flow keys still in the session right now. They were there
+  // BEFORE this list was sent (leftovers - this platform never cleans old flow
+  // state), so the engine lets the number through unless one of them CHANGES
+  // after the list (e.g. the parent tapped Apply or Ask a Question).
+  try {
+    const { default: UserSession } = await import("../models/userSession.js");
+    const _ph = String(from).replace(/\D+/g, "");
+    const _s  = await UserSession.findOne({ phone: _ph }, { tempData: 1 }).lean();
+    const _td = _s?.tempData || {};
+    const pre = {};
+    for (const k of GROUP_FLOW_KEYS) if (_td[k]) pre[k] = String(_td[k]);
+    if (biz && biz.sessionState) pre.__biz = String(biz.sessionState);
+    await UserSession.updateOne({ phone: _ph },
+      { $set: { "tempData.grpListPre": pre, "tempData.grpListAt": Date.now() } });
+  } catch (_) {}
 }
+
+// Flow keys that can own a typed number (snapshotted by _armGroupList, checked
+// by the chatbot engine's group-number handler).
+export const GROUP_FLOW_KEYS = [
+  "scState", "buyerRequestState", "orderState", "tutorEnquiryState", "schoolEnquiryState",
+  "schoolSearchActive", "tutorSearchActive", "instSearchActive", "sfaqState", "schoolApplyState"
+];
 
 /**
  * Open a group entry (seller / school / tutor) by its 0-based index in the armed

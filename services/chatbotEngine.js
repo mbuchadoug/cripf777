@@ -5581,17 +5581,30 @@ try {
       const _td = _gc?.tempData || {};
       const _ids = _td.grpListIds;
       const _gtype = _td.grpListType;
-      const _busy = _td.scState || _td.buyerRequestState || _td.orderState ||
-                    _td.tutorEnquiryState || _td.schoolEnquiryState ||
-                    _td.schoolSearchActive || _td.tutorSearchActive || _td.instSearchActive ||
-                    String(_td.sfaqState || "").startsWith("sfaq_awaiting");
+      // Snapshot (services/groupSmartLink.js _armGroupList): keys that were
+      // already in the session when the list was sent are leftovers and must
+      // not block - only a flow started AFTER the list does. Lists armed before
+      // this change (no snapshot, or older than 48h) keep the old strict check.
+      const _gPre = (_td.grpListPre && typeof _td.grpListPre === "object" &&
+                     _td.grpListAt && Date.now() - Number(_td.grpListAt) < 48 * 3600 * 1000) ? _td.grpListPre : null;
+      const _gNew = (k) => !!_td[k] && (!_gPre || String(_gPre[k] || "") !== String(_td[k]));
+      const _busy = _gNew("scState") || _gNew("buyerRequestState") || _gNew("orderState") ||
+                    _gNew("tutorEnquiryState") || _gNew("schoolEnquiryState") ||
+                    _gNew("schoolSearchActive") || _gNew("tutorSearchActive") || _gNew("instSearchActive") ||
+                    (String(_td.sfaqState || "").startsWith("sfaq_awaiting") && _gNew("sfaqState")) ||
+                    // Application form answers ("7" for Grade 7) after opening a school
+                    (!!_gPre && !!_td.schoolApplyState && _td.schoolApplyState !== "awaiting_start" && _gNew("schoolApplyState"));
       // A biz owner who opened a group link, then opened a branch school FROM it,
       // carries an sfaq_* browse state while still wanting to pick another number
       // from the group list - so sfaq_* must NOT block the group number. Any other
       // non-ready state (active school-search, registration, a live transaction)
       // keeps priority. (Arming a group also resets a stale sfaq_/school_search.)
       const _bizSt = String((biz && biz.sessionState) || "");
-      const _bizBusy = !!_bizSt && _bizSt !== "ready" && !_bizSt.startsWith("sfaq_");
+      const _bizBusy = !!_bizSt && _bizSt !== "ready" && !_bizSt.startsWith("sfaq_") &&
+                       (!_gPre || String(_gPre.__biz || "") !== _bizSt);
+      if (Array.isArray(_ids) && _ids.length && (_busy || _bizBusy)) {
+        console.log(`[GROUP #] ${phone} "${text.trim()}" not opened - busy=${!!_busy} biz=${_bizSt || "-"} snapshot=${!!_gPre}`);
+      }
       // A newer numbered list (seller results, schools, tutors…) owns this number
       const { newerListThan: _nlt } = await import("./numList.js");
       if (Array.isArray(_ids) && _ids.length && _gtype && !_busy && !_bizBusy && !_nlt(_td, "group")) {

@@ -172,13 +172,108 @@ export const ZONES = {
 };
 
 // Minimum order: $200 of goods (set 2026-12-21; was $40) - for delivery AND collection.
-// Deliveries are Harare only; delivery fee by zone (ZONES above) is added on top.
+// Door delivery is Harare only (fee by zone, ZONES above). Other towns: bus +
+// collection at the town's bus terminus (TOWNS / townFee below).
 export const MIN_GOODS = 200;     // delivery minimum (rider economics)
 export const MIN_COLLECT = 200;   // collection minimum (arranged with the customer)
 export const SERVICE_MIN = 3;
 export const SERVICE_PCT = 0.05;
 
-export function priceOrder(clientItems, zone) {
+/* ============================================================================
+   OTHER TOWNS - "send by bus, recipient collects"  (added 2026-12-23)
+   Harare is the only place we deliver door-to-door. For other cities and towns
+   we buy and pack in Harare, take the boxes to the bus rank (Mbare / Roadport),
+   send them on a bus, and the recipient collects at that town's bus terminus.
+
+   Town fee = BASE  (our runner + fuel to the rank, boxes & tape, handling)
+            + BOXES x PER_BOX for that town (bus parcel charge, by distance)
+            + RISK  (RISK_PCT of the goods, min RISK_MIN - damage / loss / delays)
+   Boxes come from the order's estimated weight (one box per BOX_KG), with a
+   minimum of 1, and at least one box per BOX_ITEMS items for bulky snacks.
+
+   👉 Tune these numbers when fuel or bus parcel charges move - the website,
+      the server total and the admin re-quote all follow automatically.
+   ========================================================================== */
+export const TOWN_FEES = {
+  BASE: 12,          // runner + fuel to the rank, packing materials, handling (US$)
+  BOX_KG: 20,        // kg per box
+  BOX_ITEMS: 40,     // at least 1 box per 40 items (bulky snacks)
+  RISK_PCT: 0.04,    // 4% of goods for damage / loss / delays
+  RISK_MIN: 4
+};
+// Bus parcel charge per box, by distance band from Harare.
+const BAND = { near: 6, mid: 8, far: 10, xfar: 14 };
+// key: [display name, approx km from Harare, band]
+export const TOWNS = {
+  marondera:  ["Marondera",      72,  "near"],
+  bindura:    ["Bindura",        88,  "near"],
+  chegutu:    ["Chegutu",       107,  "near"],
+  chinhoyi:   ["Chinhoyi",      115,  "near"],
+  kadoma:     ["Kadoma",        141,  "near"],
+  rusape:     ["Rusape",        170,  "mid"],
+  karoi:      ["Karoi",         204,  "mid"],
+  kwekwe:     ["Kwekwe",        213,  "mid"],
+  mutare:     ["Mutare",        263,  "mid"],
+  gweru:      ["Gweru",         275,  "mid"],
+  masvingo:   ["Masvingo",      292,  "mid"],
+  kariba:     ["Kariba",        365,  "far"],
+  zvishavane: ["Zvishavane",    380,  "far"],
+  chiredzi:   ["Chiredzi",      430,  "far"],
+  chipinge:   ["Chipinge",      430,  "far"],
+  bulawayo:   ["Bulawayo",      439,  "far"],
+  beitbridge: ["Beitbridge",    580,  "xfar"],
+  hwange:     ["Hwange",        770,  "xfar"],
+  vicfalls:   ["Victoria Falls", 878, "xfar"]
+};
+export const MIN_TOWN = 200;      // same minimum as Harare
+
+// Fresh / chilled / fragile items that can't travel by bus (spoil or break).
+export const NO_TRAVEL = new Set([
+  "bread", "chicken", "drumsticks", "beef", "mince", "pork", "sausages", "polony", "fish",
+  "veg", "tomatoes", "cabbage", "carrots", "bananas", "apples", "oranges",
+  "eggs", "milk", "cheese", "yoghurt",
+  "sn_danone_yoghurt", "sn_ultramel", "sn_parmalat_1kg", "sn_melrose", "sn_parmalat_24", "sn_parmalat_54", "sn_cheese_block_850"
+]);
+
+// Weight (kg) per unit - read from the unit ("10kg", "2L", "500g"…), with a few
+// known heavy/bulky items set by hand. Unknown units count as 1kg (safe side).
+const WEIGHT_OVERRIDE = { potatoes: 10, sn_revive: 9, sn_rhodes_juice: 1.5, sn_liqui_fruit: 1.4, diapers: 1.5,
+                          cereal: 0.6, sn_de_vries: 1, sn_bakers_choice: 1.1, sn_hot_choc: 0.6 };
+// Units without a weight ("each", "pack"…) - typical weights, rounded up.
+const UNIT_WORD_KG = [["each", 0.2], ["slab", 0.1], ["tube", 0.15], ["pack", 0.5], ["box", 0.6], ["jar", 0.5], ["tin", 0.5],
+                      ["bottle", 0.8], ["loaf", 0.7], ["bunch", 1], ["bundle", 1], ["head", 1.5], ["tray", 2], ["tub", 0.6], ["slices", 0.4]];
+export function itemWeightKg(sku) {
+  if (WEIGHT_OVERRIDE[sku] != null) return WEIGHT_OVERRIDE[sku];
+  const unit = String((CATALOGUE[sku] || [])[1] || "").toLowerCase();
+  const m = unit.match(/(\d+(?:\.\d+)?)\s*(kg|g|l|ml)\b/);
+  if (!m) { for (const [w, kg] of UNIT_WORD_KG) if (unit.includes(w)) return kg; return 1; }
+  const n = parseFloat(m[1]);
+  return m[2] === "kg" || m[2] === "l" ? n : n / 1000;
+}
+export function townInfo(town) {
+  const t = TOWNS[String(town || "").toLowerCase()];
+  return t ? { key: String(town).toLowerCase(), name: t[0], km: t[1], band: t[2], perBox: BAND[t[2]] } : null;
+}
+/** Bus-to-town fee for priced items. Returns { fee, boxes, kg, parts:{ base, transport, risk } } */
+export function townFee(town, items, goods) {
+  const t = townInfo(town);
+  if (!t) return null;
+  let kg = 0, count = 0;
+  for (const it of items || []) { if (it.sku) { kg += itemWeightKg(it.sku) * (it.qty || 1); } else { kg += 1 * (it.qty || 1); } count += it.qty || 1; }
+  kg = Math.round(kg * 10) / 10;
+  const boxes = Math.max(1, Math.ceil(kg / TOWN_FEES.BOX_KG), Math.ceil(count / TOWN_FEES.BOX_ITEMS));
+  const base = TOWN_FEES.BASE;
+  const transport = boxes * t.perBox;
+  const risk = Math.max(TOWN_FEES.RISK_MIN, Math.round((goods || 0) * TOWN_FEES.RISK_PCT * 100) / 100);
+  const fee = Math.round((base + transport + risk) * 100) / 100;
+  return { fee, boxes, kg, parts: { base, transport, risk }, town: t };
+}
+/** Towns list for the website (name, distance, per-box charge). */
+export function townsForClient() {
+  return Object.keys(TOWNS).map(k => { const t = townInfo(k); return { key: k, name: t.name, km: t.km, perBox: t.perBox }; });
+}
+
+export function priceOrder(clientItems, zone, opts = {}) {
   const errors = [];
   const items = [];
   let goods = 0;
@@ -197,6 +292,21 @@ export function priceOrder(clientItems, zone) {
     items.push({ sku: raw.sku, name, unit, qty, unitPrice: price, lineTotal, custom: false });
   }
   goods = Math.round(goods * 100) / 100;
+  // ── Other town: bus + collection (fee by weight & distance; no fresh / chilled) ──
+  if (zone === "town") {
+    const t = townInfo(opts.town);
+    if (!t) errors.push("Please choose the town the groceries are going to.");
+    const blocked = items.filter(it => it.sku && NO_TRAVEL.has(it.sku)).map(it => it.name);
+    if (blocked.length) errors.push(`These can't travel by bus (fresh / chilled): ${blocked.join(", ")}. Please remove them.`);
+    if (goods > 0 && goods < MIN_TOWN && !hasCustomItems) errors.push(`Minimum order is $${MIN_TOWN} of goods (yours is $${goods.toFixed(2)}).`);
+    if (items.length === 0) errors.push("Your basket is empty.");
+    const tf = t ? townFee(t.key, items, goods) : null;
+    const serviceFee = goods > 0 ? Math.max(SERVICE_MIN, Math.round(goods * SERVICE_PCT * 100) / 100) : SERVICE_MIN;
+    const deliveryFee = tf ? tf.fee : 0;
+    const total = Math.round((goods + serviceFee + deliveryFee) * 100) / 100;
+    return { items, hasCustomItems, amounts: { goods, serviceFee, deliveryFee, total, currency: "USD" },
+             payableNow: !hasCustomItems && errors.length === 0, errors, town: tf };
+  }
   const zoneDef = ZONES[zone];
   if (!zoneDef) errors.push("Please choose a valid delivery zone.");
   const minGoods = zone === "collect" ? MIN_COLLECT : MIN_GOODS;

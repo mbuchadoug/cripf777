@@ -1617,7 +1617,12 @@ _Filters tried: ${filterSummary}_
     await UserSession.findOneAndUpdate(
       { phone: from.replace(/\D+/g, "") },
       { $set: { "tempData.schoolResultIds": resultIds, "tempData.schoolSearchActive": true,
-                "tempData.numList": { k: "school", at: Date.now() } } },
+                "tempData.numList": { k: "school", at: Date.now() } },
+        // A new school search supersedes a half-typed Request Sellers / order
+        // left in the session - otherwise the parent's "3" was swallowed by it.
+        $unset: { "tempData.buyerRequestState": "", "tempData.buyerRequestMode": "",
+                  "tempData.pendingBuyerRequest": "", "tempData.orderState": "",
+                  "tempData.pendingQuoteReply": "" } },
       { upsert: true }
     );
   } catch (_) {}
