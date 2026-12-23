@@ -182,6 +182,43 @@ function tierColor(t) {
   return { basic: "blue", featured: "orange" }[t] || "gray";
 }
 
+// ── Fee RANGE (estimate) for schools whose exact fees we don't know ──────────
+// feeRangeMin / feeRangeMax on SchoolProfile. Parents see "$100-$500/term
+// (estimate)" when the school has no exact fees (services/schoolFAQ.js,
+// services/schoolSearch.js). Exact fees always win.
+function _rangeTxt(s) {
+  const a = Number(s?.feeRangeMin) || 0, b = Number(s?.feeRangeMax) || 0;
+  if (!a && !b) return "";
+  return a && b ? `$${a}-$${b}/term` : a ? `From $${a}/term` : `Up to $${b}/term`;
+}
+function _parseRange(body = {}) {
+  let min = Math.max(0, Math.round(parseFloat(body.feeRangeMin) || 0));
+  let max = Math.max(0, Math.round(parseFloat(body.feeRangeMax) || 0));
+  if (min && max && min > max) [min, max] = [max, min];
+  return { min, max };
+}
+function _hasExactFees(s) {
+  return (s?.schoolFees || []).some(f => f.feeType === "tuition" && Number(f.amount) > 0) ||
+         Number(s?.fees?.term1) > 0;
+}
+// One small form: From $ __ to $ __ [Save range]. compact = for the schools list.
+function _feeRangeForm(school, rtn = "", compact = false) {
+  const id = esc(String(school._id));
+  const inp = (n, v, ph) => `<input name="${n}" type="number" min="0" step="1" value="${v ? esc(v) : ""}" placeholder="${ph}" style="width:${compact ? 64 : 100}px;padding:${compact ? "4px 6px" : "8px 10px"};border:1px solid var(--border);border-radius:6px;font-size:${compact ? 12 : 13}px">`;
+  const form = `<form method="POST" action="/zq-admin/schools/${id}/fee-range" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0">
+      <input type="hidden" name="rtn" value="${esc(rtn)}">
+      <span style="font-size:${compact ? 11 : 13}px">$</span>${inp("feeRangeMin", school.feeRangeMin, "100")}
+      <span style="font-size:${compact ? 11 : 13}px">to $</span>${inp("feeRangeMax", school.feeRangeMax, "500")}
+      <button class="btn btn-sm" style="background:#f59e0b;color:#fff;padding:${compact ? "4px 8px" : "6px 12px"}">${compact ? "💾" : "💾 Save range"}</button>
+    </form>`;
+  if (compact) return form;
+  return `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:12px 14px;margin-bottom:14px">
+    <div style="font-size:13px;font-weight:700;margin-bottom:6px">💵 Fee range per term - for when you don't know the exact fees</div>
+    ${form}
+    <p style="font-size:11px;color:#92400e;margin-top:6px">${_rangeTxt(school) ? `Now: <strong>${esc(_rangeTxt(school))}</strong>${_hasExactFees(school) ? " (not shown - exact fees are set and always show instead)" : " - parents see this as an estimate"}. ` : ""}e.g. 100 to 500, or 500 to 1000. Leave both blank and save to remove it.</p>
+  </div>`;
+}
+
 // ─── Shared layout (same CSS as supplierAdmin - reuses the sidebar nav) ────────
 function layout(title, content) {
 const nav = [
@@ -409,7 +446,7 @@ router.get("/schools", requireSupplierAdmin, async (req, res) => {
           <thead>
             <tr>
               <th>School</th><th>Phone</th><th>City / Suburb</th><th>Type</th>
-              <th>Plan</th><th>Status</th><th>Admissions</th><th>Rating</th><th></th>
+              <th>Fees / range</th><th>Plan</th><th>Status</th><th>Admissions</th><th>Rating</th><th></th>
             </tr>
           </thead>
           <tbody>
@@ -419,6 +456,9 @@ router.get("/schools", requireSupplierAdmin, async (req, res) => {
               <td>${esc(s.phone)}</td>
               <td>${esc(s.suburb || "")}${s.suburb ? ", " : ""}${esc(s.city)}</td>
               <td><span class="tag" style="font-size:11px">${esc(s.type || "combined")}</span></td>
+              <td style="min-width:190px">${_hasExactFees(s)
+                ? `<span style="font-size:12px">💰 $${esc(String((s.schoolFees || []).find(f => f.feeType === "tuition" && f.amount > 0)?.amount || s.fees?.term1 || ""))}/term</span>`
+                : _feeRangeForm(s, "/zq-admin/schools" + qs(Number(page) || 1), true)}</td>
               <td>${badge(s.tier || "none", tierColor(s.tier))}</td>
               <td>${badge(s.active ? 'Active' : 'Inactive', s.active ? 'green' : 'gray')}${(s.trialActive || s.applicationsAccess === "locked") ? " " + badge("🧪 Trial", "orange") : ""}</td>
               <td>${s.admissionsOpen ? "🟢 Open" : "🔴 Closed"}</td>
@@ -433,7 +473,7 @@ router.get("/schools", requireSupplierAdmin, async (req, res) => {
   </div>
 </td>
             </tr>`).join("") : `
-            <tr><td colspan="9" style="text-align:center;padding:32px;color:var(--muted)">No schools found.</td></tr>`}
+            <tr><td colspan="10" style="text-align:center;padding:32px;color:var(--muted)">No schools found.</td></tr>`}
           </tbody>
         </table>
         ${pages > 1 ? `
@@ -1200,6 +1240,7 @@ router.get("/schools/:id", requireSupplierAdmin, async (req, res) => {
                 }
               }
               const rangeColor = school.feeRange === "budget" ? "green" : school.feeRange === "premium" ? "orange" : "blue";
+              if (_rangeTxt(school)) rows += `<dt>Fee estimate</dt><dd><strong>${esc(_rangeTxt(school))}</strong>${_hasExactFees(school) ? ' <span style="color:var(--muted);font-size:11px">(hidden - exact fees set)</span>' : ""}</dd>`;
               if (school.feeRange) rows += `<dt>Fee range</dt><dd><span class="badge badge-${rangeColor}">${esc(school.feeRange)}</span></dd>`;
               if ((school.levies||[]).length) rows += `<dt>Levies</dt><dd>${school.levies.map(l=>`${l.name}: $${l.amount}/${l.per.replace("_"," ")}`).join(" · ")}</dd>`;
               if (school.admissionFee > 0) rows += `<dt>Admission fee</dt><dd>$${school.admissionFee} once-off</dd>`;
@@ -1466,6 +1507,7 @@ router.get("/schools/:id", requireSupplierAdmin, async (req, res) => {
             <a href="/zq-admin/schools/${school._id}/fees" class="btn btn-blue btn-sm">⚙️ Manage Fees</a>
           </div>
         </div>
+        ${_feeRangeForm(school, "/zq-admin/schools/" + school._id)}
         ${(function() {
           const sf = school.schoolFees || [];
           if (!sf.length) return `<p class="muted" style="font-size:13px">No fees entered yet. <a href="/zq-admin/schools/${school._id}/fees/add" class="btn-link">Add the first fee →</a></p>`;
@@ -1706,7 +1748,15 @@ router.get("/schools/:id/edit", requireSupplierAdmin, async (req, res) => {
           </div>
 
           <!-- ── Fees - Zimbabwe School Structure ──────────────────── -->
-          <p style="font-weight:700;font-size:13px;margin-bottom:6px;margin-top:20px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px">Fee Schedule</p>
+          <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:12px 14px;margin:20px 0 6px">
+            <div style="font-size:13px;font-weight:700;margin-bottom:6px">💵 Fee range per term - for when you don't know the exact fees</div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <span>From $</span><input name="feeRangeMin" type="number" min="0" step="1" value="${school.feeRangeMin || ""}" placeholder="100" style="width:100px">
+              <span>to $</span><input name="feeRangeMax" type="number" min="0" step="1" value="${school.feeRangeMax || ""}" placeholder="500" style="width:100px">
+            </div>
+            <p style="font-size:11px;color:#92400e;margin-top:6px">No exact fees needed. Parents see e.g. "$100-$500/term (estimate)". If you add exact fees below, those show instead. Leave both blank to remove.</p>
+          </div>
+          <p style="font-weight:700;font-size:13px;margin-bottom:6px;margin-top:20px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px">Fee Schedule <span style="text-transform:none;font-weight:400">(optional - exact amounts)</span></p>
           <p style="font-size:12px;color:var(--muted);margin-bottom:14px">
             Add each fee as it appears on your school's fee schedule. Parents see exactly these entries in the ZimQuote chatbot - so be specific.
             You can add, edit and delete fee lines below.
@@ -2292,6 +2342,16 @@ router.post("/schools/:id/edit", requireSupplierAdmin, async (req, res) => {
     };
     if (repAmt > 0) school.feeRange = computeSchoolFeeRange(repAmt);
 
+    // Fee range estimate (schools without exact fees)
+    if (req.body.feeRangeMin !== undefined || req.body.feeRangeMax !== undefined) {
+      const _r = _parseRange(req.body);
+      school.feeRangeMin = _r.min;
+      school.feeRangeMax = _r.max;
+      if (!(repAmt > 0) && (_r.min || _r.max)) {
+        school.feeRange = computeSchoolFeeRange(_r.min && _r.max ? (_r.min + _r.max) / 2 : (_r.min || _r.max));
+      }
+    }
+
     school.markModified("schoolFees");
     school.markModified("preschoolLevels");
     school.markModified("fees");
@@ -2449,6 +2509,7 @@ router.get("/schools/:id/fees", requireSupplierAdmin, async (req, res) => {
           <h3>💵 Fee Schedule - ${esc(school.schoolName)}</h3>
           <a href="/zq-admin/schools/${school._id}/fees/add" class="btn btn-green">➕ Add Fee</a>
         </div>
+        ${_feeRangeForm(school, "/zq-admin/schools/" + school._id + "/fees")}
         <p style="font-size:13px;color:var(--muted);margin-bottom:14px">
           These fees appear exactly to parents in the ZimQuote chatbot. Be specific - include all levels your school charges.
         </p>
@@ -2457,6 +2518,33 @@ router.get("/schools/:id/fees", requireSupplierAdmin, async (req, res) => {
     `));
   } catch (err) {
     res.send(layout("Error", `<div class="alert red">${esc(err.message)}</div>`));
+  }
+});
+
+// ── POST /zq-admin/schools/:id/fee-range → save the fee estimate ($100-$500) ──
+router.post("/schools/:id/fee-range", requireSupplierAdmin, async (req, res) => {
+  const rtn = String(req.body.rtn || "");
+  const back = rtn.startsWith("/zq-admin/schools") ? rtn : `/zq-admin/schools/${req.params.id}`;
+  const sep = back.includes("?") ? "&" : "?";
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw new Error("School not found.");
+    const school = await SchoolProfile.findById(req.params.id).lean();
+    if (!school) throw new Error("School not found.");
+    const { min, max } = _parseRange(req.body);
+    const set = { feeRangeMin: min, feeRangeMax: max };
+    // No exact fees → the range also sets the budget / mid / premium search filter
+    if ((min || max) && !_hasExactFees(school)) {
+      set.feeRange = computeSchoolFeeRange(min && max ? (min + max) / 2 : (min || max));
+    }
+    await SchoolProfile.updateOne({ _id: school._id }, { $set: set });
+    const shown = _rangeTxt({ feeRangeMin: min, feeRangeMax: max });
+    const msg = shown
+      ? `${school.schoolName}: fee range saved - parents see ${shown} (estimate)${_hasExactFees(school) ? ", but exact fees are set and show instead" : ""}.`
+      : `${school.schoolName}: fee range removed.`;
+    // schools list uses ?ok=, school pages use ?success=
+    res.redirect(back + sep + (back.split("?")[0] === "/zq-admin/schools" ? "ok=" : "success=") + encodeURIComponent(msg));
+  } catch (err) {
+    res.redirect(back + sep + "err=" + encodeURIComponent(err.message) + "&error=" + encodeURIComponent(err.message));
   }
 });
 
