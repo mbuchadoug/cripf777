@@ -253,7 +253,7 @@ export async function sendMainMenu(to) {
     // Trial supplier (no invoicing tools yet) → keep marketplace-first menu.
     return sendList(to, MENU_MSG + (supplier.trialActive ? "\n\n🔒 Your customers' numbers are hidden - tap *Activate Plan* to see them." : ""), [
       ...(supplier.trialActive ? [{ id: `stl_pkg_${supplier._id}`, title: "🔓 Activate Plan", description: "$10/month or $80/year · see your customers" }] : []),
-      { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Plumber · Electrician · Groceries" },
+      { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Truck · Plumber · Electrician · Groceries" },
       { id: "sup_request_sellers", title: "📝 Request a Quote" },
       { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
       { id: "grc_home",            title: "🛒 Buy Groceries" },
@@ -267,7 +267,7 @@ export async function sendMainMenu(to) {
   if (supplier && !supplier.active) {
     return sendList(to, MENU_MSG + "\n\n⚠️ Your listing is currently inactive - activate it to appear in search and receive customer enquiries.", [
       ...(hasStaffRole && isRealBiz ? [{ id: "biz_tools_menu", title: "📊 Business Tools" }] : []),
-      { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Plumber · Electrician · Groceries" },
+      { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Truck · Plumber · Electrician · Groceries" },
       { id: "sup_request_sellers", title: "📝 Request a Quote" },
       { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
       { id: "grc_home",            title: "🛒 Buy Groceries" },
@@ -289,7 +289,7 @@ export async function sendMainMenu(to) {
   // ── Case 5: Brand new user - no biz, no supplier, no role ─────────────────
   return sendList(to, MENU_MSG, [
     { id: "register_supplier",   title: "🏪 List My Business" },
-    { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Plumber · Electrician · Groceries" },
+    { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Truck · Plumber · Electrician · Groceries" },
     { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
     { id: "grc_home",            title: "🛒 Buy Groceries" },
     { id: "sup_request_sellers", title: "📝 Request a Quote" },
@@ -393,7 +393,7 @@ export async function sendBusinessHomeMenu(to, biz, { isOwner = false } = {}) {
   // Injected AFTER role filtering so it is never dropped, regardless of role.
   if (!filtered.some(i => i.id === "zqa_home")) {
     const _mpIdx = filtered.findIndex(i => i.id === "marketplace_menu");
-    const _riderRow = { id: "zqa_home", title: "⚡ Book a Service", description: "Biker · Plumber · Electrician · Groceries" };
+    const _riderRow = { id: "zqa_home", title: "⚡ Book a Service", description: "Biker · Truck · Plumber · Electrician · Groceries" };
     if (_mpIdx >= 0) filtered.splice(_mpIdx, 0, _riderRow);
     else filtered.push(_riderRow);
   }
@@ -431,7 +431,7 @@ export async function sendMarketplaceMenu(to, biz, { isOwner = false } = {}) {
   const items = [
     { id: "sup_request_sellers", title: "📝 Request a Quote" },
     { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
-    { id: "zqa_home", title: "⚡ Book a Service", description: "Biker · Plumber · Electrician · Groceries" },
+    { id: "zqa_home", title: "⚡ Book a Service", description: "Biker · Truck · Plumber · Electrician · Groceries" },
     { id: "grc_home",            title: "🛒 Groceries", description: "Hampers & cart · Harare delivery · EcoCash or card" },
     { id: "my_orders",           title: "📋 My Orders" },
     { id: "find_school",         title: "🎓 Schools & Tutors" },

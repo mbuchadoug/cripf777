@@ -3691,7 +3691,8 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
       const _ftLink =
         /^(zq:|apply:|zqg_|zqsg_|zqtg_|view_and_quote)/i.test(_ft) ||
         /\bZQ:[A-Z]/i.test(_ft) ||
-        /^(?:hi\s+|hello\s+)?(?:zimquote\s+)?bikers\b/i.test(_ft) ||
+        /^(?:hi\s+|hello\s+)?(?:zimquote\s+)?(?:bikers|trucks?)\b/i.test(_ft) ||
+        /^(list my truck|hire a truck|truck hire|need a truck)[\s!.]*$/i.test(_ft) ||
         /^(request a biker|become a rider|quote|join)[\s!.]*$/i.test(_ft);
       if (!_ftTap && !_ftLink) {
         const [_sp0, _sc0] = await Promise.all([
@@ -3756,6 +3757,13 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
     // Owns zqa_* taps, "Request a Biker", typed answers while a booking is
     // open, admin price / assign replies, and "PAY" for a priced booking.
     // Returns false for everything else.
+    // ── TRUCK OWNERS (services/truckOwners.js) - 🚚 List My Truck sign-up,
+    // photos / ID, $10 / $100 activation, "my truck". trk_* taps + its own steps.
+    // Customers booking a truck go through Book a Service below (kind "truck").
+    try {
+      const { handleTruckMessage } = await import("./truckOwners.js");
+      if (await handleTruckMessage({ from, action })) return;
+    } catch (err) { console.error("[TRUCK INTERCEPT]", err.message); }
     try {
       const { handleAssuredMessage } = await import("./assuredDesk.js");
       if (await handleAssuredMessage({ from, action })) return;
@@ -4134,7 +4142,8 @@ a.startsWith("sup_load_preset_") ||
     const _isLinkText =
       /^(zq:|apply:|zqg_|zqsg_|zqtg_|view_and_quote)/i.test(_ft) ||
       /\bZQ:[A-Z]/i.test(_ft) ||
-      /^(?:hi\s+|hello\s+)?(?:zimquote\s+)?bikers\b/i.test(_ft) ||
+      /^(?:hi\s+|hello\s+)?(?:zimquote\s+)?(?:bikers|trucks?)\b/i.test(_ft) ||
+      /^(list my truck|hire a truck|truck hire|need a truck)[\s!.]*$/i.test(_ft) ||
       /^(request a biker|become a rider|quote|join)[\s!.]*$/i.test(_ft);
     if (!_isLinkText) {
       let _ownsListing = false;

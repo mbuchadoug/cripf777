@@ -54,15 +54,18 @@ import path from "path";
 import { fileURLToPath } from "url";
 import AssuredJob from "../models/assuredJob.js";
 import { sendText, sendButtons, sendList } from "./metaSender.js";
+import { VEHICLES, UNSURE, vehicleBy, vehicleLabel, vehicleFromText } from "./truckTypes.js";
 
 export const KINDS = {
   delivery:   { icon: "🏍️", label: "Biker / Delivery",     short: "Delivery",         who: "rider" },
+  truck:      { icon: "🚚", label: "Truck / Van Hire",     short: "Truck",            who: "truck" },
   plumbing:   { icon: "🔧", label: "Plumber",              short: "Plumbing",         who: "plumber" },
   electrical: { icon: "⚡", label: "Electrician",          short: "Electrical",       who: "electrician" },
   family:     { icon: "🛒", label: "Grocery Shopping",     short: "Groceries",        who: "shopper" }
 };
 const PRICE_HINTS = {
   delivery:   [3, 4, 5, 6, 8, 10, 15],
+  truck:      [40, 60, 80, 120, 200, 350, 500],
   plumbing:   [10, 15, 20, 30, 45, 60],
   electrical: [10, 15, 20, 30, 45, 60],
   family:     [20, 30, 50, 80, 100, 150]
@@ -303,12 +306,14 @@ function _recipientLine(j) {
 export function jobLines(j) {
   const k = KINDS[j.kind] || KINDS.delivery;
   if (j.kind === "delivery") return `${k.icon} ${j.pickup || "?"} → ${j.dropoff || "?"}\n📦 ${j.details || "-"}`;
+  if (j.kind === "truck")    return `🚚 ${j.vehicle ? vehicleLabel(j.vehicle) : "Truck"}\n📍 ${j.pickup || "?"}${j.dropoff ? " → " + j.dropoff : ""}\n📦 ${j.details || "-"}`;
   if (j.kind === "family")   return `🛒 ${cut(j.details, 500)}\n👤 For: ${_recipientLine(j) || "-"}`;
   return `${k.icon} ${k.label}: ${cut(j.details, 400)}\n📍 ${j.area || "-"}`;
 }
 /** One-line summary (titles, templates). */
 export function jobOneLine(j) {
   if (j.kind === "delivery") return oneLine(`${j.pickup} to ${j.dropoff} - ${j.details}`);
+  if (j.kind === "truck")    return oneLine(`${j.vehicle ? (vehicleBy(j.vehicle)?.label || j.vehicle) : "truck"}, ${j.pickup}${j.dropoff ? " to " + j.dropoff : ""} - ${j.details}`);
   if (j.kind === "family")   return oneLine(`groceries for ${(j.recipient?.name || _recipientLine(j) || "customer")} - ${j.details}`);
   return oneLine(`${(KINDS[j.kind] || {}).short || "job"} - ${j.details} - ${j.area}`);
 }
@@ -340,11 +345,12 @@ function _parseRecipient(raw) {
  * @returns {Promise<Document>}
  */
 export async function createJob({ kind, customerPhone, customerName = "", pickup = "", dropoff = "", details = "",
-                                  area = "", recipientRaw = "", source = "whatsapp", createdBy = "", alertAdmins = true }) {
+                                  area = "", recipientRaw = "", source = "whatsapp", createdBy = "", alertAdmins = true, vehicle = "" }) {
   if (!KINDS[kind]) throw new Error("Pick a service");
   const phone = intl(customerPhone);
   if (phone.length < 11 || phone.length > 15) throw new Error("Enter the customer's WhatsApp number, e.g. 0771234567");
   if (kind === "delivery" && (!oneLine(pickup) || !oneLine(dropoff))) throw new Error("Pickup and drop-off are needed");
+  if (kind === "truck" && !oneLine(pickup)) throw new Error("Where the truck is needed (from where to where) is needed");
   if (!oneLine(details)) throw new Error("Describe what is needed");
   const job = await AssuredJob.create({
     ref: await _newRef(), kind, source, createdBy,
@@ -352,6 +358,7 @@ export async function createJob({ kind, customerPhone, customerName = "", pickup
     pickup: cut(oneLine(pickup), 160), dropoff: cut(oneLine(dropoff), 160),
     details: cut(String(details).trim(), 1200), area: cut(oneLine(area), 200),
     recipient: kind === "family" ? _parseRecipient(recipientRaw) : undefined,
+    vehicle: kind === "truck" ? cut(oneLine(vehicle), 40) : "",
     status: "new",
     history: [{ at: new Date(), by: source === "admin" ? "admin" : "customer", event: "created", note: createdBy ? `by ${createdBy}` : "" }]
   });
@@ -425,6 +432,7 @@ function _payButtons(j) {
 function _quoteText(j) {
   const k = KINDS[j.kind];
   const after = j.kind === "delivery" ? "we send your rider straight away"
+    : j.kind === "truck" ? "we book your truck straight away"
     : j.kind === "family" ? "we buy and deliver your groceries"
     : `we book your ${k.who} straight away`;
   return `💰 *Your price is ready* · ${j.ref}
@@ -631,6 +639,7 @@ export async function markPaid(id, { method = "ecocash", ref = "", by = "system"
   await _set(j.customerPhone, "zqa", null);
   const k = KINDS[j.kind];
   const next = j.kind === "delivery" ? "We're sending your rider now and will message you their name and number here."
+    : j.kind === "truck" ? "We're booking your truck now and will message you the driver's name, number and number plate here."
     : j.kind === "family" ? "We're buying your groceries now and will update you here."
     : `We're booking your ${k.who} now and will message you their name and number here.`;
   await _notify(j.customerPhone, {
@@ -663,7 +672,7 @@ ${jobLines(j)}
 // ASSIGN / DONE / CANCEL / DECLINE / REFUND
 // ═════════════════════════════════════════════════════════════════════════════
 /** Partners to offer for a job: recent outside partners + active platform providers. */
-export async function partnerOptions(kind, { limit = 8 } = {}) {
+export async function partnerOptions(kind, { limit = 8, vehicle = "" } = {}) {
   const out = [];
   try {
     const prev = await AssuredJob.aggregate([
@@ -674,6 +683,13 @@ export async function partnerOptions(kind, { limit = 8 } = {}) {
     ]);
     prev.forEach(p => out.push({ name: p.name || local(p._id), phone: p._id, supplierId: p.supplierId || null, source: p.supplierId ? "platform" : "outside", jobs: p.jobs }));
   } catch (_) {}
+  if (kind === "truck") {               // approved + paid truck owners (services/truckOwners.js)
+    try {
+      const { truckPartnerOptions } = await import("./truckOwners.js");
+      for (const o of await truckPartnerOptions({ vehicle, limit })) if (!out.some(x => x.phone === o.phone)) out.push(o);
+    } catch (e) { console.warn("[ASSURED] truck partners:", e.message); }
+    return out.slice(0, limit);
+  }
   try {
     const SP = (await import("../models/supplierProfile.js")).default;
     const q = kind === "plumbing" ? { categories: "plumbing", active: true }
@@ -732,6 +748,9 @@ export async function assignPartner(id, { name, phone, supplierId = null, source
   if (j.kind === "delivery") {
     ctext = `🏍️ *Your rider is booked* · ${j.ref}\n\n👤 ${nm}\n📞 ${local(ph)}\n\n${j.pickup} → ${j.dropoff}\nThey'll call you shortly. Tap *Received* once it's delivered.`;
     cbtns = [B(`zqa_ok_${j._id}`, "✅ Received"), B(`zqa_prob_${j._id}`, "⚠️ Problem")];
+  } else if (j.kind === "truck") {
+    ctext = `🚚 *Your truck is booked* · ${j.ref}\n\n👤 ${nm}\n📞 ${local(ph)}\n\n📍 ${j.pickup}${j.dropoff ? " → " + j.dropoff : ""}\nThe driver will call you to confirm the time. Tap *Delivered* when the job is done.`;
+    cbtns = [B(`zqa_ok_${j._id}`, "✅ Delivered"), B(`zqa_prob_${j._id}`, "⚠️ Problem")];
   } else if (j.kind === "family") {
     ctext = `🛒 *We're buying your groceries* · ${j.ref}\n\nDelivering to: ${_recipientLine(j) || "you"}\n👤 ${nm} (📞 ${local(ph)}) is handling it.\n\nTap *Delivered* once it arrives.`;
     cbtns = [B(`zqa_ok_${j._id}`, "✅ Delivered"), B(`zqa_prob_${j._id}`, "⚠️ Problem")];
@@ -747,6 +766,7 @@ export async function assignPartner(id, { name, phone, supplierId = null, source
     ? `👤 Deliver to: ${_recipientLine(j)}\n👉 wa.me/${intl(j.recipient.phone)}\n🧾 Ordered by: ${local(j.customerPhone)}`
     : `👤 Customer: ${j.customerName ? j.customerName + " · " : ""}${local(j.customerPhone)}\n👉 wa.me/${j.customerPhone}`;
   const details = j.kind === "delivery" ? `📍 From: ${j.pickup}\n📍 To: ${j.dropoff}\n📦 ${j.details}`
+    : j.kind === "truck" ? `🚚 ${j.vehicle ? vehicleLabel(j.vehicle) : "Truck"}\n📍 From: ${j.pickup}${j.dropoff ? `\n📍 To: ${j.dropoff}` : ""}\n📦 ${cut(j.details, 500)}`
     : j.kind === "family" ? `🛒 ${cut(j.details, 600)}`
     : `${k.icon} ${cut(j.details, 500)}\n📍 ${j.area}`;
   const ptext =
@@ -770,6 +790,7 @@ export async function markDone(id, { by = "admin" } = {}) {
   if (!["paid", "assigned"].includes(job.status)) throw new Error(`${job.ref} is ${STATUS[job.status]?.admin || job.status} - can't mark it done`);
   await AssuredJob.updateOne({ _id: job._id }, { $set: { status: "done", doneAt: new Date(), doneBy: by }, ..._hist(by, "done") });
   const j = await AssuredJob.findById(job._id);
+  if (j.kind === "truck" && j.partner?.supplierId) import("./truckOwners.js").then(m => m.noteJobDone(String(j.partner.supplierId))).catch(() => {});
   await _notify(j.customerPhone, {
     text: `${by === "customer" ? "🙏 Thanks for confirming!" : "🎉 *All done!*"} · ${j.ref}\n\nHow did we do?`,
     buttons: [B(`zqa_rt_${j._id}_5`, "⭐ Great"), B(`zqa_rt_${j._id}_3`, "👍 OK"), B(`zqa_rt_${j._id}_1`, "👎 Not Good")],
@@ -859,10 +880,12 @@ export async function showHome(from) {
 Tell us what you need - we send you the price, you pay with EcoCash or card, and we get it done. ✅ Full refund if we can't.`,
     [
       R("zqa_new_delivery",   "🏍️ Biker / Delivery", "Parcels, food, documents - across town"),
+      R("zqa_new_truck",      "🚚 Truck / Van Hire", "Move house, goods, building materials, any town"),
       R("zqa_new_plumbing",   "🔧 Plumber",          "Leaks, burst pipes, geysers, blocked drains"),
       R("zqa_new_electrical", "⚡ Electrician",      "Faults, wiring, plugs, lights, DB boards"),
       R("zqa_family",         "🛒 We Buy Groceries", "Send your shopping list - we buy & deliver it"),
       R("zqa_mine",           "📋 My Bookings",      "Track, pay or rate your bookings"),
+      R("trk_join",           "🚚 List My Truck",    "Own a truck or van? Get jobs from ZimQuote"),
       R("main_menu_back",     "🏠 Main Menu")
     ]);
 }
@@ -896,6 +919,15 @@ async function _startFlow(from, kind) {
 Type the area or place, e.g. _Avondale shops_
 
 _Tip: type both at once, e.g. *Avondale to Borrowdale*_${_cancelHint}`);
+  }
+  if (kind === "truck") {
+    await _set(from, "zqa", { k: kind, s: "size", d: {} });
+    return _pick(from,
+`🚚 *Truck / Van Hire*
+
+*What size do you need?*
+Tap one, or type it (e.g. _5 ton_). Not sure? Tap *Not sure* - we'll advise.${_cancelHint}`,
+      [...VEHICLES, UNSURE].map(v => R(`zqa_tsz_${v.code}`, `${v.icon} ${v.label}`, v.desc)));
   }
   if (kind === "family") {
     await _set(from, "zqa", { k: kind, s: "what", d: {} });
@@ -935,6 +967,15 @@ async function _flowText(from, st, raw) {
       return _say(from, `📦 *What are we moving, and when?*\ne.g. _small parcel, now_ or _documents, tomorrow 9am_${_cancelHint}`);
     }
     if (st.s === "what") return _submit(from, st, { pickup: d.from, dropoff: d.to, details: t });
+  }
+  if (k === "truck") {
+    if (st.s === "size") return _truckSize(from, st, vehicleFromText(t) || "", t);
+    if (st.s === "from") {
+      const m = t.match(/^(?:from\s+)?(.{2,80}?)\s+(?:to|→|->|-to-)\s+(.{2,80})$/i);
+      await _set(from, "zqa", { ...st, s: "what", d: { ...d, from: (m ? m[1] : t).trim().slice(0, 160), to: m ? m[2].trim().slice(0, 160) : "" } });
+      return _say(from, `📦 *What's the load, and when?*\ne.g. _3-bedroom house furniture, Saturday 8am_ or _river sand 10 cubes, Monday_ or _hire for 2 days, building site_${_cancelHint}`);
+    }
+    if (st.s === "what") return _submit(from, st, { pickup: d.from, dropoff: d.to, details: t, vehicle: d.vehicle || "" });
   }
   if (k === "family") {
     if (st.s === "what") {
@@ -985,8 +1026,21 @@ _You only pay once you're happy with the price._`,
     [B("zqa_mine", "📋 My Bookings"), B(`zqa_cx_${job._id}`, "❌ Cancel Request"), B("main_menu_back", "🏠 Main Menu")]);
 }
 
+async function _truckSize(from, st, code, typed = "") {
+  const vehicle = vehicleBy(code) ? code : cut(oneLine(typed), 40);
+  if (!vehicle) return _say(from, "Please tap a size, or type it, e.g. *5 ton*.");
+  await _set(from, "zqa", { ...st, s: "from", d: { ...(st.d || {}), vehicle } });
+  return _say(from,
+`${vehicleLabel(vehicle)} ✅
+
+📍 *From where to where?*
+e.g. _Msasa to Chitungwiza_ or _Harare to Bulawayo_
+Hiring by the day? Type the area, e.g. _Ruwa building site_${_cancelHint}`);
+}
+
 function _photoHint(kind) {
   return kind === "delivery" ? "the parcel or the address"
+    : kind === "truck" ? "the load, the goods or the site"
     : kind === "family" ? "a photo of your list"
     : kind === "electrical" ? "the fault, plug or DB board"
     : "the leak, pipe or geyser";
@@ -1023,7 +1077,7 @@ export async function showJob(from, id, { noChat = false } = {}) {
         [B(`zqa_prob_${j._id}`, "⚠️ Need Help"), !j.refundRequested && B(`zqa_cx_${j._id}`, "❌ Cancel"), B("zqa_mine", "📋 My Bookings")]);
     case "assigned":
       return _ask(from, `${head}\n\n👤 ${j.partner?.name || ""}${j.partner?.phone ? "\n📞 " + local(j.partner.phone) : ""}`,
-        [B(`zqa_ok_${j._id}`, j.kind === "delivery" ? "✅ Received" : j.kind === "family" ? "✅ Delivered" : "✅ Job Done"), B(`zqa_prob_${j._id}`, "⚠️ Problem")]);
+        [B(`zqa_ok_${j._id}`, j.kind === "delivery" ? "✅ Received" : (j.kind === "family" || j.kind === "truck") ? "✅ Delivered" : "✅ Job Done"), B(`zqa_prob_${j._id}`, "⚠️ Problem")]);
     case "done":
       return _ask(from, `${head}\n\n🎉 Completed${j.doneAt ? " " + fmtWhen(j.doneAt) : ""}. Thank you!`,
         [B(`zqa_new_${j.kind}`, "🔁 Book Again"), B("main_menu_back", "🏠 Main Menu")]);
@@ -1117,6 +1171,8 @@ export async function sendCustomerMessage(id, text, { by = "admin" } = {}) {
 
 /** Is this customer's next photo / document for one of our jobs? Returns the job id or null. */
 export async function assuredAwaitingMedia(from) {
+  // Truck owner sign-up photos (services/truckOwners.js) come through this same hook
+  try { if (await (await import("./truckOwners.js")).truckAwaitingMedia(from)) return "truck"; } catch (_) {}
   const st = (await _getTd(from)).zqa;
   if (st && st.id && ["chat", "problem"].includes(st.s) && _fresh(st, st.ttl || 60)) return st.id;
   return null;
@@ -1166,6 +1222,10 @@ async function _forwardFile(job, entry, data) {
  * Returns true when it belonged to an open ZimQuote Assured job.
  */
 export async function handleAssuredMedia({ from, data, mime = "", filename = "", caption = "" }) {
+  try {
+    const T = await import("./truckOwners.js");
+    if (await T.truckAwaitingMedia(from)) return T.handleTruckMedia({ from, data, mime, filename, caption });
+  } catch (e) { console.warn("[ASSURED] truck media:", e.message); }
   const id = await assuredAwaitingMedia(from);
   if (!id) return false;
   const job = await _job(id);
@@ -1289,7 +1349,7 @@ async function _adminAssignPicker(from, id) {
   if (!j) return _say(from, "❌ Job not found.");
   if (!["paid", "assigned"].includes(j.status)) return _adminView(from, j._id);
   await _set(from, "zqaAdm", { s: "assign", id: String(j._id) });
-  const opts = await partnerOptions(j.kind, { limit: 8 });
+  const opts = await partnerOptions(j.kind, { limit: 8, vehicle: j.vehicle || "" });
   const rows = opts.map(o => o.supplierId
     ? R(`zqa_aap_${j._id}_${o.supplierId}`, o.name, `ZimQuote ${KINDS[j.kind].who} · ${local(o.phone)}${o.jobs ? ` · ${o.jobs} jobs` : o.area ? " · " + o.area : ""}`)
     : R(`zqa_aao_${j._id}_${o.phone}`, o.name, `${local(o.phone)} · ${o.jobs || 0} job${o.jobs === 1 ? "" : "s"} done for us`));
@@ -1379,10 +1439,9 @@ async function _adminAction(from, act, id, extra) {
     case "aap": {
       const j = await _job(id);
       if (!j || !isId(extra)) return _say(from, "❌ Not found.");
-      const SP = (await import("../models/supplierProfile.js")).default;
-      const s = await SP.findById(extra, { businessName: 1, riderDisplayName: 1, phone: 1 }).lean();
-      if (!s) return _say(from, "❌ Partner not found.");
-      return _adminAskPayout(from, j._id, { name: s.riderDisplayName || s.businessName || local(s.phone), phone: intl(s.phone), supplierId: String(s._id), source: "platform" });
+      const p = await partnerById(extra);
+      if (!p) return _say(from, "❌ Partner not found.");
+      return _adminAskPayout(from, j._id, p);
     }
     case "aao": {
       const j = await _job(id);
@@ -1477,6 +1536,7 @@ async function _adminTyped(from, raw) {
 // ═════════════════════════════════════════════════════════════════════════════
 // ENGINE HOOK - runs early in chatbotEngine (next to the school-applications hook)
 // ═════════════════════════════════════════════════════════════════════════════
+const TRUCK_RE = /^(?:zq:trucks?|(?:hi\s+|hello\s+)?(?:zimquote\s+)?trucks?|truck hire|hire\s+a\s+(?:truck|van|lorry|tipper)|(?:i\s+)?need\s+a\s+(?:truck|van|lorry|tipper)|book\s+a\s+(?:truck|van|lorry|tipper)|request\s+a\s+(?:truck|van|lorry)|lorry|tipper|van hire|move house|moving house|removals?|furniture removal)[\s!.]*$/i;
 const REQUEST_RE = /^(request\s+(a\s+)?(rider|biker)|need\s+(a\s+)?(rider|biker)|book\s+(a\s+)?(rider|biker)|get\s+(a\s+)?(rider|biker)|find\s+(a\s+)?(rider|biker)|i\s+want\s+(a\s+)?(rider|biker)|send\s+a\s+parcel|delivery|courier|courier\s+rider|boda|rider|biker)$/i;
 const REPAIR_RE  = /^(?:book|need|get|find|i\s+need|i\s+want)\s+an?\s+(plumber|electrician)$/i;
 
@@ -1572,6 +1632,7 @@ export async function handleAssuredMessage({ from, action }) {
   }
   if (/^(my bookings|bookings|my booking|track booking)$/i.test(raw)) { await showMine(from); return true; }
   if (/^(book a service|book service|services|get it done)$/i.test(raw)) { await showHome(from); return true; }
+  if (TRUCK_RE.test(raw)) { await _startFlow(from, "truck"); return true; }
   const rm = raw.match(REPAIR_RE);
   if (rm) { await _startFlow(from, rm[1].toLowerCase() === "plumber" ? "plumbing" : "electrical"); return true; }
   if (deliveryEnabled() && REQUEST_RE.test(raw)) {
@@ -1587,8 +1648,14 @@ async function _route(from, a) {
   if (a === "zqa_family") return _familyIntro(from);
   if (a === "zqa_mine")   return showMine(from);
   if (a === "zqa_jobs")   return (await isAdmin(from)) ? adminJobs(from) : showMine(from);
-  let m = a.match(/^zqa_new_(delivery|plumbing|electrical|family)$/);
+  let m = a.match(/^zqa_new_(delivery|truck|plumbing|electrical|family)$/);
   if (m) { await _set(from, "zqaAdm", null); return _startFlow(from, m[1]); }
+  m = a.match(/^zqa_tsz_([a-z0-9]+)$/);
+  if (m) {
+    const st = (await _getTd(from)).zqa;
+    if (!st || st.k !== "truck" || st.s !== "size") return _startFlow(from, "truck");
+    return _truckSize(from, st, m[1]);
+  }
 
   // Admin actions
   m = a.match(/^zqa_(av|am|aq|ap|apv|ax|axy|amp|ampy|aa|aat|aap|aao|apo|af|ar|ary)_([a-f0-9]{24})(?:_(.+))?$/);
@@ -1704,6 +1771,24 @@ export async function sweep() {
   }
 }
 setTimeout(() => { ensureSweeper(); sweep().catch(() => {}); }, 45 * 1000).unref?.();
+
+/** A listed partner by id: seller / rider (SupplierProfile) or truck owner. */
+export async function partnerById(id) {
+  if (!isId(id)) return null;
+  try {
+    const SP = (await import("../models/supplierProfile.js")).default;
+    const s = await SP.findById(id, { businessName: 1, riderDisplayName: 1, phone: 1 }).lean();
+    if (s) return { name: s.riderDisplayName || s.businessName || local(s.phone), phone: intl(s.phone), supplierId: String(s._id), source: "platform" };
+  } catch (_) {}
+  try {
+    const TO = (await import("../models/truckOwner.js")).default;
+    const o = await TO.findById(id, { name: 1, phone: 1, regNumber: 1 }).lean();
+    if (o) return { name: cut(`${o.name || local(o.phone)}${o.regNumber ? ` (${o.regNumber})` : ""}`, 60), phone: intl(o.phone), supplierId: String(o._id), source: "truck" };
+  } catch (_) {}
+  return null;
+}
+// Shared with services/truckOwners.js
+export { _notify as notifyAny, _toAdmins as toAdmins, _metaUpload as metaUpload, _sendMediaId as sendMediaId };
 
 export default {
   KINDS, STATUS, handleAssuredMessage, createJob, applyPrice, sendQuote, markPaid, checkPayment,

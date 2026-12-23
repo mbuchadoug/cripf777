@@ -27,9 +27,10 @@
 // ═════════════════════════════════════════════════════════════════════════════
 import mongoose from "mongoose";
 import AssuredJob from "../models/assuredJob.js";
+import { VEHICLES, UNSURE, vehicleBy } from "../services/truckTypes.js";
 import {
   KINDS, STATUS, createJob, applyPrice, sendQuote, markPaid, checkPayment, assignPartner, markDone,
-  cancelJob, declineJob, markRefunded, setPayout, partnerOptions, jobLines, jobOneLine,
+  cancelJob, declineJob, markRefunded, setPayout, partnerOptions, partnerById, jobLines, jobOneLine,
   money, local, intl, fmtWhen, cardEnabled, ensureSweeper, sendCustomerMessage, filePath
 } from "../services/assuredDesk.js";
 
@@ -172,6 +173,7 @@ ${box(`<form method="post" action="/zq-admin/jobs/new" id="jf">
     <div>${lbl("Pickup *")}<input name="pickup" placeholder="Avondale shops" style="${inp}"></div>
     <div>${lbl("Drop-off *")}<input name="dropoff" placeholder="Borrowdale" style="${inp}"></div>
   </div>
+  <div class="f-truck">${lbl("Truck size")}<select name="vehicle" style="${inp}">${[...VEHICLES, UNSURE].map(v => `<option value="${v.code}">${v.icon} ${esc(v.label)}</option>`).join("")}</select></div>
   ${lbl('<span id="dlabel">What / when *</span>')}<textarea name="details" required rows="3" style="${inp}"></textarea>
   <div class="f-repair">${lbl("Where & when")}<input name="area" placeholder="Mabelreign, today afternoon" style="${inp}"></div>
   <div class="f-family">${lbl("Who receives it (name, phone, area)")}<input name="recipientRaw" placeholder="Mai Tendai 0772123456 Glen View" style="${inp}"></div>
@@ -183,10 +185,11 @@ ${box(`<form method="post" action="/zq-admin/jobs/new" id="jf">
 </form>
 <script>
 (function(){var s=document.getElementById('kind');function u(){var k=s.value;
-document.querySelectorAll('.f-delivery').forEach(function(e){e.style.display=k==='delivery'?'grid':'none'});
+document.querySelectorAll('.f-delivery').forEach(function(e){e.style.display=(k==='delivery'||k==='truck')?'grid':'none'});
+document.querySelectorAll('.f-truck').forEach(function(e){e.style.display=k==='truck'?'block':'none'});
 document.querySelectorAll('.f-repair').forEach(function(e){e.style.display=(k==='plumbing'||k==='electrical')?'block':'none'});
 document.querySelectorAll('.f-family').forEach(function(e){e.style.display=k==='family'?'block':'none'});
-document.getElementById('dlabel').textContent=k==='delivery'?'What are we moving / when *':k==='family'?'Shopping list / errand *':'What needs fixing *';}
+document.getElementById('dlabel').textContent=k==='truck'?'Load / hire details / when *':k==='delivery'?'What are we moving / when *':k==='family'?'Shopping list / errand *':'What needs fixing *';}
 s.addEventListener('change',u);u();})();
 </script>`)}
 `));
@@ -198,6 +201,7 @@ s.addEventListener('change',u);u();})();
       const job = await createJob({
         kind: b.kind, customerPhone: b.customerPhone, customerName: b.customerName,
         pickup: b.pickup, dropoff: b.dropoff, details: b.details, area: b.area, recipientRaw: b.recipientRaw,
+        vehicle: b.kind === "truck" ? String(b.vehicle || "") : "",
         source: "admin", createdBy: by(req), alertAdmins: false
       });
       let msg = `${job.ref} created.`;
@@ -255,7 +259,7 @@ ${html || box('<div style="color:#6b7280">Nothing owed. 👍</div>')}`));
       const k = KINDS[j.kind] || KINDS.delivery;
       const paid = j.payment?.status === "paid";
       const open = ["new", "priced", "paid", "assigned"].includes(j.status);
-      const opts = ["paid", "assigned"].includes(j.status) ? await partnerOptions(j.kind, { limit: 12 }) : [];
+      const opts = ["paid", "assigned"].includes(j.status) ? await partnerOptions(j.kind, { limit: 12, vehicle: j.vehicle || "" }) : [];
       const post = (path, label, cls = "btn-blue", fields = "", confirm = "") =>
         `<form method="post" action="/zq-admin/jobs/${j._id}/${path}" style="display:inline-block;margin:0 6px 6px 0"${confirm ? ` onsubmit="return confirm('${esc(confirm)}')"` : ""}>${fields}<button class="btn ${cls} btn-sm">${label}</button></form>`;
 
@@ -297,7 +301,7 @@ ${j.cancelReason ? `<div style="color:#6b7280;margin-top:6px">Reason: ${esc(j.ca
     <div>${lbl("Their pay (USD)")}<input name="payout" type="number" step="0.01" min="0" placeholder="${j.price ? (Math.round(j.price * 0.75 * 2) / 2).toFixed(2) : ""}" style="${inp}"></div>
   </div>
   <div style="margin-top:10px"><button class="btn btn-green">Assign &amp; tell customer + partner</button></div>
-</form>`);
+</form>${j.kind === "truck" ? `<div style="font-size:12px;color:#6b7280;margin-top:8px">🚚 The list shows approved + paid trucks (same size first). Any other driver: type the name and number. <a href="/zq-admin/trucks">All trucks →</a></div>` : ""}`);
         actions += box(`${h("Finish")}${post("done", "🎉 Mark done", "btn-green", "", "Mark this job done? The customer is asked to rate it.")}`);
       }
       if (open) {
@@ -394,10 +398,8 @@ ${j.cancelReason ? `<div style="color:#6b7280;margin-top:6px">Reason: ${esc(j.ca
     if (String(b.phone || "").trim()) {
       partner = { name: b.name || "", phone: b.phone, source: "outside" };
     } else if (pick.startsWith("sid:") && isId(pick.slice(4))) {
-      const SP = (await import("../models/supplierProfile.js")).default;
-      const s = await SP.findById(pick.slice(4), { businessName: 1, riderDisplayName: 1, phone: 1 }).lean();
-      if (!s) throw new Error("Partner not found");
-      partner = { name: s.riderDisplayName || s.businessName, phone: s.phone, supplierId: String(s._id), source: "platform" };
+      partner = await partnerById(pick.slice(4));
+      if (!partner) throw new Error("Partner not found");
     } else if (pick.startsWith("ph:")) {
       const ph = intl(pick.slice(3));
       const prev = await AssuredJob.findOne({ "partner.phone": ph }).sort({ assignedAt: -1 }).lean();

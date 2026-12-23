@@ -44,7 +44,7 @@ const MessageSchema = new mongoose.Schema({
 
 const AssuredJobSchema = new mongoose.Schema({
   ref:    { type: String, unique: true },                       // ZQA-7K3F
-  kind:   { type: String, enum: ["delivery", "plumbing", "electrical", "family"], index: true },
+  kind:   { type: String, enum: ["delivery", "truck", "plumbing", "electrical", "family"], index: true },
   source: { type: String, default: "whatsapp" },                // whatsapp | admin
   createdBy: { type: String, default: "" },
 
@@ -57,6 +57,7 @@ const AssuredJobSchema = new mongoose.Schema({
   dropoff:  { type: String, default: "" },    // delivery: to
   details:  { type: String, default: "" },    // what / problem / shopping list
   area:     { type: String, default: "" },    // repairs: where + when
+  vehicle:  { type: String, default: "" },    // truck: size code (services/truckTypes.js) or what they typed
   recipient: {                                // family
     name:  { type: String, default: "" },
     phone: { type: String, default: "" },
