@@ -5984,6 +5984,17 @@ ${(()=>{
         <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;color:#374151">Fees - Term 3 ($)</label>
         <input name="fees_term3" type="number" value="${school.fees?.term3||""}" style="width:100%;padding:9px 11px;border:1.5px solid var(--border);border-radius:7px;font-size:13px" placeholder="e.g. 800">
       </div>
+      <div style="grid-column:1/-1;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:10px 12px">
+        <label style="display:block;font-size:12px;font-weight:600;margin-bottom:6px;color:#374151">💵 Fee range per term - if you're not sure of the exact fees</label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span style="font-size:13px">From $</span>
+          <input name="feeRangeMin" type="number" min="0" step="1" value="${school.feeRangeMin||""}" style="width:110px;padding:8px 10px;border:1.5px solid var(--border);border-radius:7px;font-size:13px" placeholder="e.g. 100">
+          <span style="font-size:13px">to $</span>
+          <input name="feeRangeMax" type="number" min="0" step="1" value="${school.feeRangeMax||""}" style="width:110px;padding:8px 10px;border:1.5px solid var(--border);border-radius:7px;font-size:13px" placeholder="e.g. 500">
+          <span style="font-size:12px;color:var(--muted)">e.g. 100 to 500, or 500 to 1000</span>
+        </div>
+        <p style="font-size:11px;color:var(--muted);margin-top:5px">Parents see "$100-$500/term (estimate)" when no exact fees are entered. Exact fees always show instead when you have them. Leave both blank to remove the range.</p>
+      </div>
       <div>
         <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;color:#374151">Principal Name</label>
         <input name="principalName" value="${esc(school.principalName||"")}" style="width:100%;padding:9px 11px;border:1.5px solid var(--border);border-radius:7px;font-size:13px" placeholder="e.g. Mrs T. Mutasa">
@@ -6249,6 +6260,21 @@ router.post("/schools/:id/edit", requireSupplierAdmin, async(req,res) => {
     const primaryPhone = String(phone || "").replace(/\D/g, "");
     const notificationContacts = [...new Set(_notifRaw)].filter(p => p !== primaryPhone);
 
+    // Fee range estimate (schools whose exact fees we don't know). Blank = remove.
+    let _rMin = Math.max(0, Math.round(parseFloat(req.body.feeRangeMin) || 0));
+    let _rMax = Math.max(0, Math.round(parseFloat(req.body.feeRangeMax) || 0));
+    if (_rMin && _rMax && _rMin > _rMax) [_rMin, _rMax] = [_rMax, _rMin];
+    const _rangeSet = { feeRangeMin: _rMin, feeRangeMax: _rMax };
+    // No exact fees → the range also sets the budget / mid / premium search filter
+    if ((_rMin || _rMax) && !(parseFloat(fees_term1) > 0)) {
+      const _cur = await SP.findById(req.params.id, { schoolFees: 1 }).lean();
+      const _hasExact = (_cur?.schoolFees || []).some(f => f.feeType === "tuition" && f.amount > 0);
+      if (!_hasExact) {
+        const { computeSchoolFeeRange } = await import("../services/schoolPlans.js");
+        _rangeSet.feeRange = computeSchoolFeeRange(_rMin && _rMax ? (_rMin + _rMax) / 2 : (_rMin || _rMax));
+      }
+    }
+
     await SP.findByIdAndUpdate(req.params.id, { $set: {
       schoolName:    String(schoolName||"").trim(),
       phone:         primaryPhone,
@@ -6274,7 +6300,8 @@ router.post("/schools/:id/edit", requireSupplierAdmin, async(req,res) => {
       extramuralActivities:   extramuralArr,
       notificationContacts,
       "location.area":        String(suburb||"").trim(),
-      "location.city":        String(city||"").trim()
+      "location.city":        String(city||"").trim(),
+      ..._rangeSet
     }});
     res.redirect(`/zq-admin/schools/${req.params.id}?success=School+profile+saved.`);
   } catch(err) { res.redirect(`/zq-admin/schools/${req.params.id}?error=${encodeURIComponent(err.message)}`); }

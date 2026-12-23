@@ -70,8 +70,14 @@ function _levyFees(school) {
 function _onceOffFees(school) {
   return (school.schoolFees || []).filter(f => f.per === "once_off" && f.amount > 0);
 }
+// Admin-set fee ESTIMATE ($100-$500/term) for schools without exact fees
+function _rangeText(s) {
+  const a = Number(s?.feeRangeMin) || 0, b = Number(s?.feeRangeMax) || 0;
+  if (!a && !b) return "";
+  return a && b ? `$${a}-$${b}/term` : a ? `From $${a}/term` : `Up to $${b}/term`;
+}
 function _hasFees(school) {
-  return (school.schoolFees || []).some(f => f.amount > 0) ||
+  return (school.schoolFees || []).some(f => f.amount > 0) || !!_rangeText(school) ||
          (school.fees?.term1 > 0) ||
          Object.values(school.feeSections || {}).some(s => s?.day?.term1 > 0);
 }
@@ -83,6 +89,7 @@ function _feeText(school) {
     if (f) return `$${f.amount}/term`;
   }
   if (school.fees?.term1 > 0) return `$${school.fees.term1}/term`;
+  if (_rangeText(school)) return `${_rangeText(school)} (estimate)`;
   return { budget:"Under $300/term", mid:"$300–$800/term", premium:"$800+/term" }[school.feeRange] || null;
 }
 
@@ -151,6 +158,7 @@ function _buildFeeBlock(school) {
       lines.push(`Day fees: *$${school.fees.term1}*/term`);
     }
     if (lines.length) text += lines.join("\n") + "\n";
+    else if (_rangeText(school)) text += `Estimated fees: *${_rangeText(school)}*\n_Approximate - please confirm the exact fees with the school._\n`;
     else text += `Contact us for the current fee schedule.\n📞 ${school.contactPhone || school.phone}\n`;
   }
 

@@ -178,6 +178,12 @@ const schoolProfileSchema = new mongoose.Schema({
   // Computed for search - do not set manually
   feeRange: { type: String, enum: ["budget","mid","premium",""], default: "" },
 
+  // Admin-set ESTIMATE for schools whose exact fees we don't know yet
+  // (e.g. $100-$500 per term). Shown to parents only when the school has no
+  // exact fees entered. 0 = not set. Edited on the supplierAdmin school page.
+  feeRangeMin: { type: Number, default: 0 },
+  feeRangeMax: { type: Number, default: 0 },
+
   // Payment info (shown to parents in fee answers)
   paymentMethods: { type: [String], default: [] },
   ecocashNumber:  { type: String, default: "" },

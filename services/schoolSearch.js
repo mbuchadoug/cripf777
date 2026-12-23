@@ -1383,6 +1383,13 @@ The school has been notified and will contact you on this WhatsApp number.
   return false;
 }
 
+// Admin-set fee ESTIMATE ($100-$500/term) for schools without exact fees
+function _feeRangeEst(s) {
+  const a = Number(s?.feeRangeMin) || 0, b = Number(s?.feeRangeMax) || 0;
+  if (!a && !b) return "";
+  return a && b ? `$${a}-$${b}/term` : a ? `From $${a}/term` : `Up to $${b}/term`;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Branch-aware enquiry notify. Sends the school primary + notification contacts
 // (via the existing fan-out) AND, when a branch is selected, that branch's own
@@ -1602,7 +1609,7 @@ _Filters tried: ${filterSummary}_
     const verifiedBadge  = s.verified ? " ✅" : "";
     const featuredBadge  = s.tier === "featured" ? " 🔥" : "";
     const admissions     = s.admissionsOpen ? "🟢 Open" : "🔴 Closed";
-    const feeText        = s.fees?.term1 ? `$${s.fees.term1}/term` : feeRangeLabel(s.feeRange);
+    const feeText        = s.fees?.term1 ? `$${s.fees.term1}/term` : (_feeRangeEst(s) || feeRangeLabel(s.feeRange));
     const loc            = `${s.suburb ? s.suburb + ", " : ""}${s.city}`;
     const branchTag      = (s.branches || []).some(b => b && b.name && b.active !== false) ? " · 🏫 branches" : "";
     return `*${i + 1}.* 🏫 ${s.schoolName}${verifiedBadge}${featuredBadge}\n     ${loc} · ${feeText} · ${admissions}${branchTag}`;
@@ -1716,7 +1723,7 @@ async function _showSchoolDetail(from, schoolId, biz, source) {
     .map(id => SCHOOL_EXTRAMURALACTIVITIES_MAP[id] || id)
     .join(", ") || "Not specified";
 
-let feeLine = feeRangeLabel(school.feeRange);
+let feeLine = _feeRangeEst(school) ? `${_feeRangeEst(school)} (estimate)` : feeRangeLabel(school.feeRange);
   if (school.fees?.term1) {
     feeLine = `Day: $${school.fees.term1} / $${school.fees.term2} / $${school.fees.term3}`;
     if ((school.fees.boardingTerm1 || 0) > 0) {
