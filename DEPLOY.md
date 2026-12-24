@@ -1,65 +1,42 @@
-# ZimQuote Trucks - truck / van hire + truck owner listings
+# Fix: "E11000 duplicate key … bikerjobs index: reference_1 dup key: { reference: null }"
 
-## What it does
-**Customers** - ⚡ Book a Service → **🚚 Truck / Van Hire** (or type *need a truck*, *truck hire*, *trucks*, *move house*, *tipper*):
-1. Tap the size (van / bakkie, 1.5-3 ton, 4-8 ton, 10-15 ton, 30 ton / flatbed, tipper, lowbed, refrigerated, not sure) or type it ("5 ton").
-2. From where to where (or just the area, for hire by the day).
-3. Load and when.
-4. Optional photos of the load or site, same as other bookings.
+## What was wrong
+`models/branch.js` on the server contains a copy of the **BikerJob** model, not the
+Branch model. So every `Branch.create(...)` saved into the `bikerjobs` collection.
+The first one worked (reference = null); every one after that hit the unique
+`reference` index and failed.
 
-You price it (WhatsApp `price XXXX 120` or the Jobs Desk), they pay ZimQuote by EcoCash / card, you assign a truck (optional - pick a listed truck or type any driver's name and number) and set their payout. Then the usual flow: done → rating.
+That breaks anything that creates a business branch:
+- Register Tutor / Register Supplier in admin
+- New businesses / sellers registering on WhatsApp
+- "Add Branch"
 
-**Truck owners** - ⚡ Book a Service → **🚚 List My Truck**, or List My Business → **🚚 Truck / Van Owner**, or type *list my truck*:
-1. Full name as on the ID.
-2. Town.
-3. Truck size.
-4. Number plate + make.
-5. 📸 Photo of the truck with the plate.
-6. 🪪 Photo of the National ID (photo or PDF).
-
-→ you get an alert with a link and the photos. They pay $10/month or $100/year by EcoCash; they are prompted right after the photos. You approve in **Admin → 🚚 Trucks**. Only **approved + paid** trucks appear in "Assign a partner" on truck bookings (same size first). The owner types *my truck* for their status and can pay, renew or resend photos.
-
-## Admin
-- **🚚 Trucks** (new, in the left menu under Jobs Desk). List with filters (to approve, approved + paid, unpaid, size), search by name / phone / plate.
-- **Truck page**: photos and ID (private), ✅ approve / ⚠️ reject with a reason / ⛔ suspend, record a cash payment (+1 month / +1 year), send the pay card, message the owner, edit details, see their jobs.
-- **✅ Jobs Desk**: truck bookings sit with the others (filter "Truck / Van Hire"). New truck booking: Jobs Desk → New Request → Truck / Van Hire (with size).
-- You are alerted on WhatsApp for:
-  - new truck requests
-  - customer photos
-  - owner sign-ups to approve, with the photos
-  - owner payments
-  - jobs done
+It also explains the missing tutor: the Business and UserRole were created, then
+the Branch step crashed, so the tutor profile was never saved.
 
 ## Files
-| File | Server path | |
-|---|---|---|
-| services/truckOwners.js | /var/www/cripf777/services/ | NEW |
-| services/truckTypes.js | /var/www/cripf777/services/ | NEW |
-| models/truckOwner.js | /var/www/cripf777/models/ | NEW |
-| routes/truckAdmin.js | /var/www/cripf777/routes/ | NEW |
-| services/assuredDesk.js | /var/www/cripf777/services/ | truck bookings, photo hand-off |
-| models/assuredJob.js | /var/www/cripf777/models/ | REQUIRED - adds "truck" + vehicle |
-| routes/assuredAdmin.js | /var/www/cripf777/routes/ | truck size on New Request, truck partners |
-| routes/supplierAdmin.js | /var/www/cripf777/routes/ | 🚚 Trucks menu link + routes |
-| services/chatbotEngine.js | /var/www/cripf777/services/ | truck hook (before Book a Service) |
-| services/metaMenus.js | /var/www/cripf777/services/ | "Biker · Truck · Plumber…" text |
-| services/supplierRegistration.js | /var/www/cripf777/services/ | 🚚 Truck / Van Owner in List on ZimQuote |
+- `models/branch.js` - the real Branch model again (CRLF kept)
+- `scripts/fixBranchModel.mjs` - NEW, one-off repair (dry run by default)
 
-`supplierAdmin.js`, `chatbotEngine.js` and `metaMenus.js` already include all the earlier fixes (school numbers, trials, fee range).
+## Steps
+```bash
+cd /var/www/cripf777
+cp models/branch.js models/branch.js.bak-bikerjob     # keep the broken copy, just in case
+# upload models/branch.js and scripts/fixBranchModel.mjs from this zip
 
-Owner photos reach the bot through the same photo hook as Book a Service (`routes/meta_webhook.js` with `tryAssuredMedia`, from the trials zip). Nothing in the webhook changes. Photos are saved privately in `/var/www/cripf777/private/trucks`.
+node scripts/fixBranchModel.mjs                          # 1. dry run - lists branches stuck in bikerjobs
+node scripts/fixBranchModel.mjs --apply                  # 2. moves them back to "branches"
+node scripts/fixBranchModel.mjs --phone=2637XXXXXXXX     # 3. optional: see what exists for the tutor's number
 
-Then run `pm2 restart cripfcnt`.
-
-## Optional .env
+pm2 restart cripfcnt
 ```
-ZQ_TRUCK_MONTHLY=10        # default 10
-ZQ_TRUCK_ANNUAL=100        # default 100
-ZQ_TRUCK_FILES_DIR=...     # default <app>/private/trucks
-```
-No new WhatsApp templates. Outside the 24h window, owners and customers get the existing `zq_ride_update` one-liner.
 
-## Check after deploy
-1. On WhatsApp: menu → ⚡ Book a Service → 🚚 Truck / Van Hire → book one. It appears on the Jobs Desk.
-2. From another phone: ⚡ Book a Service → 🚚 List My Truck → finish with 2 photos. It appears in Admin → 🚚 Trucks → To approve.
-3. Approve it, then Record payment (cash). Open the truck booking → Assign: the truck is in the list.
+Then register the tutor again in /zq-admin/suppliers/new-tutor.
+
+## Notes
+- Real biker jobs are never touched: the script only moves documents that have a
+  `businessId` and no `reference`.
+- Moved branches keep the same `_id`, so staff branch links (UserRole.branchId) keep working.
+- Step 3 marks businesses "left over from a failed registration". They're harmless;
+  delete them in the admin only if you want a clean list.
+- After the restart, look for any new E11000 errors: `pm2 logs cripfcnt --lines 100 | grep E11000`
