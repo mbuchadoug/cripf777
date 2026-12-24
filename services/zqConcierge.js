@@ -252,7 +252,9 @@ export async function conciergeAction({ from, action }) {
     const p = normPhone(from);
 
     // 💳 Inbox payment requests (zqp_*), a typed EcoCash number, or "pay"
-    if (a.startsWith("zqp_")) return await payAction(from, a);
+    // zqi_* = Inbox payments. Old zqp_* taps are only ours if an Inbox payment has that ref -
+    // otherwise they belong to services/zqPayments.js (Quote Desk / other pay buttons).
+    if (a.startsWith("zqi_") || a.startsWith("zqp_")) { if (await payAction(from, a)) return true; if (a.startsWith("zqp_")) return false; }
     if (/^[+\d][\d\s-]{8,16}$/.test(a) || a === "pay" || a === "cancel") {
       const td0 = await tempDataOf(p);
       if (td0.zqPayNum?.ref && Date.now() - new Date(td0.zqPayNum.at).getTime() < 15 * 60 * 1000) {
@@ -261,7 +263,7 @@ export async function conciergeAction({ from, action }) {
       }
       if (a === "pay") {
         const pr = await col("zq_payreq").find({ phone: p, status: { $in: ["pending", "sent"] }, at: { $gte: new Date(Date.now() - 7 * 86400000) } }).sort({ at: -1 }).limit(1).toArray().catch(() => []);
-        if (pr[0]) return await payAction(from, `zqp_pay_${pr[0].ref.toLowerCase()}`);
+        if (pr[0]) return await payAction(from, `zqi_pay_${pr[0].ref.toLowerCase()}`);
       }
     }
     if (/\s/.test(a)) return false;
@@ -424,27 +426,28 @@ const ecoNo = t => { const l = localNo(t).replace(/\s+/g, ""); return /^07[178]\
 const netOf = n => (n.startsWith("071") ? "onemoney" : "ecocash");
 const netName = n => (n.startsWith("071") ? "OneMoney" : "EcoCash");
 
-export async function createPayRequest(phone, { amount, desc = "", by = "admin" }) {
+export async function createPayRequest(phone, { amount, desc = "", by = "admin", orderRef = "" }) {
   const amt = Math.round(Number(String(amount || "").replace(/[^0-9.]/g, "")) * 100) / 100;
   if (!(amt >= 0.5 && amt <= 5000)) throw new Error("Enter an amount between $0.50 and $5,000.");
   const ref = `ZQP-${Math.random().toString(36).slice(2, 6).toUpperCase()}${Date.now().toString(36).slice(-3).toUpperCase()}`;
-  const doc = { ref, phone: normPhone(phone), amount: amt, desc: cut(desc, 200), status: "sent", by, at: new Date(), tries: [] };
+  const doc = { ref, phone: normPhone(phone), amount: amt, desc: cut(desc, 200), status: "sent", by, at: new Date(), tries: [], ...(orderRef ? { orderRef } : {}) };
   await col("zq_payreq").insertOne(doc);
   return doc;
 }
 const payBlock = pr => `💳 *Payment* · ${pr.ref}${pr.desc ? `\n${pr.desc}` : ""}\n*Amount: ${money(pr.amount)}*\n\nTap *Pay with EcoCash* - you'll get a PIN prompt on your phone.`;
-const payButtons = pr => [B(`zqp_pay_${pr.ref.toLowerCase()}`, "💳 Pay with EcoCash"), B("zqc_ask", "💬 Reply"), B("main_menu_back", "🏠 Main Menu")];
+const payButtons = pr => [B(`zqi_pay_${pr.ref.toLowerCase()}`, "💳 Pay with EcoCash"), B("zqc_ask", "💬 Reply"), B("main_menu_back", "🏠 Main Menu")];
 
 async function _findPay(ref) {
   return col("zq_payreq").findOne({ ref: String(ref || "").toUpperCase() });
 }
 
 async function payAction(from, a) {
-  const m = a.match(/^zqp_(pay|same|other|chk)_([a-z0-9-]+)$/);
+  const m = a.match(/^zq[ip]_(pay|same|other|chk)_([a-z0-9-]+)$/);
   if (!m) return false;
   const [, verb, rawRef] = m;
   const pr = await _findPay(rawRef);
   const p = normPhone(from);
+  if (!pr && a.startsWith("zqp_")) return false;          // not an Inbox payment → zqPayments.js handles it
   if (!pr || pr.phone !== p) { await sendText(from, "That payment link has expired. Type *menu* for the main menu."); return true; }
   if (pr.status === "paid") { await sendText(from, `✅ Already paid - ${money(pr.amount)} · ${pr.ref}. Thank you!`); return true; }
   if (pr.status === "cancelled") { await sendText(from, "That payment was cancelled by ZimQuote. Reply here if you have a question."); return true; }
@@ -453,7 +456,7 @@ async function payAction(from, a) {
     if (r === "paid") return true;   // receipt already sent
     await sendButtons(from, {
       text: r === "failed" ? "❌ The payment didn't go through. No money was taken." : "⏳ We haven't received it yet. If you entered your PIN, check again in a minute.",
-      buttons: [B(`zqp_chk_${pr.ref.toLowerCase()}`, "🔄 Check Payment"), B(`zqp_pay_${pr.ref.toLowerCase()}`, "🔁 Try Again")]
+      buttons: [B(`zqi_chk_${pr.ref.toLowerCase()}`, "🔄 Check Payment"), B(`zqi_pay_${pr.ref.toLowerCase()}`, "🔁 Try Again")]
     });
     return true;
   }
@@ -468,11 +471,11 @@ async function payAction(from, a) {
   if (own) {
     await sendButtons(from, {
       text: `💳 *Pay ${money(pr.amount)}*${pr.desc ? ` - ${pr.desc}` : ""}\n\nPay from this number (${own}) or another EcoCash / OneMoney number?`,
-      buttons: [B(`zqp_same_${pr.ref.toLowerCase()}`, `📱 Pay ${own}`), B(`zqp_other_${pr.ref.toLowerCase()}`, "☎️ Other Number")]
+      buttons: [B(`zqi_same_${pr.ref.toLowerCase()}`, `📱 Pay ${own}`), B(`zqi_other_${pr.ref.toLowerCase()}`, "☎️ Other Number")]
     });
     return true;
   }
-  return payAction(from, `zqp_other_${pr.ref.toLowerCase()}`);
+  return payAction(from, `zqi_other_${pr.ref.toLowerCase()}`);
 }
 
 async function payWithNumber(from, ref, typed) {
@@ -480,7 +483,7 @@ async function payWithNumber(from, ref, typed) {
   const number = ecoNo(typed);
   if (!number) { await sendText(from, "❌ That doesn't look like an EcoCash (077 / 078) or OneMoney (071) number. Type it like *0772123456*, or *cancel*."); return true; }
   const pr = await _findPay(ref);
-  if (!pr || pr.status === "paid") { await setTemp(p, {}, { zqPayNum: 1 }); return payAction(from, `zqp_pay_${String(ref).toLowerCase()}`); }
+  if (!pr || pr.status === "paid") { await setTemp(p, {}, { zqPayNum: 1 }); return payAction(from, `zqi_pay_${String(ref).toLowerCase()}`); }
   let client = null;
   try { client = (await import("./paynow.js")).default; } catch (e) { console.error("[ZQ PAY] paynow:", e.message); }
   if (!client) { await sendText(from, "❌ EcoCash payments aren't available right now. Please try again shortly."); return true; }
@@ -502,7 +505,7 @@ async function payWithNumber(from, ref, typed) {
   _pollPay(pr.ref, from);
   await sendButtons(from, {
     text: `📲 *Check your phone (${number})*\n\nEnter your ${netName(number)} PIN to pay *${money(pr.amount)}* to ZimQuote.`,
-    buttons: [B(`zqp_chk_${pr.ref.toLowerCase()}`, "🔄 Check Payment"), B(`zqp_pay_${pr.ref.toLowerCase()}`, "🔁 Try Again")]
+    buttons: [B(`zqi_chk_${pr.ref.toLowerCase()}`, "🔄 Check Payment"), B(`zqi_pay_${pr.ref.toLowerCase()}`, "🔁 Try Again")]
   });
   return true;
 }
@@ -553,8 +556,8 @@ function _pollPay(ref, from) {
     try { r = await checkPayRequest(ref); } catch (_) {}
     if (r === "pending" && n < 18) return;
     clearInterval(iv); _polling.delete(ref);
-    if (r === "failed") await sendButtons(from, { text: "❌ The payment didn't go through. No money was taken.", buttons: [B(`zqp_pay_${ref.toLowerCase()}`, "🔁 Try Again"), B("zqc_ask", "💬 Reply")] }).catch(() => {});
-    else if (r === "pending") await sendButtons(from, { text: "⏳ We haven't seen the payment yet. If you entered your PIN, tap *Check Payment* in a minute.", buttons: [B(`zqp_chk_${ref.toLowerCase()}`, "🔄 Check Payment"), B(`zqp_pay_${ref.toLowerCase()}`, "🔁 Try Again")] }).catch(() => {});
+    if (r === "failed") await sendButtons(from, { text: "❌ The payment didn't go through. No money was taken.", buttons: [B(`zqi_pay_${ref.toLowerCase()}`, "🔁 Try Again"), B("zqc_ask", "💬 Reply")] }).catch(() => {});
+    else if (r === "pending") await sendButtons(from, { text: "⏳ We haven't seen the payment yet. If you entered your PIN, tap *Check Payment* in a minute.", buttons: [B(`zqi_chk_${ref.toLowerCase()}`, "🔄 Check Payment"), B(`zqi_pay_${ref.toLowerCase()}`, "🔁 Try Again")] }).catch(() => {});
   }, 10000);
   if (iv.unref) iv.unref();
 }

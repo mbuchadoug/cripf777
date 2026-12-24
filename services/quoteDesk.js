@@ -908,36 +908,83 @@ export async function suggestSellers(req, limit = QD_CONFIG.SUGGEST_LIMIT) {
 // ═════════════════════════════════════════════════════════════════════════════
 // QUOTATIONS (PDF)  - ZimQuote quote or a seller's quote; admin decides
 // ═════════════════════════════════════════════════════════════════════════════
-// "Cement 50kg x 20 @ 9.50" · "20 x cement @ 9.5" · "Delivery @ 15" · "note: valid 7 days"
+// Reads any sensible way of typing a priced line (first match wins - the
+// original three formats come first, so nothing that worked before changes):
+//   "Cement 50kg x 20 @ 9.50"   "20 x cement @ 9.5"   "Delivery @ 15"   (original)
+//   "Borehole drilling x 1 x 1900"        item x qty x price
+//   "Cement | 20 | 9.50"  /  "Cement, 20, 9.50"  /  pasted from Excel (tabs)
+//   "Cement 50kg 20 9.50"                 item qty price (last two numbers)
+//   "Call-out fee $25"  /  "Labour 120"    item + price (qty 1)
+//   "1,900" / "$1,900.00" / "9,50" all read as numbers.  "note: valid 7 days" → PDF notes
+const _QN = "\\$?\\s*(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:[.,]\\d+)?)";   // price / qty number
+const _QRX = [
+  { re: new RegExp(`^(.*?)\\s*[x×*]\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:@|at)\\s*${_QN}\\s*$`, "i"), map: m => [m[1], m[2], m[3]] },
+  { re: new RegExp(`^(\\d+(?:[.,]\\d+)?)\\s*[x×*]?\\s+(.*?)\\s*(?:@|at)\\s*${_QN}\\s*$`, "i"), map: m => [m[2], m[1], m[3]] },
+  { re: new RegExp(`^(.*?)\\s*(?:@|at|=|:|-{1,2})\\s*${_QN}\\s*$`, "i"), map: m => [m[1], 1, m[2]] },
+  { re: new RegExp(`^(.*\\S)\\s+[x×*]\\s*(\\d+(?:[.,]\\d+)?)\\s+[x×*]\\s*${_QN}\\s*$`, "i"), map: m => [m[1], m[2], m[3]] },
+  { re: new RegExp(`^(.*?\\S)\\s*[|,]\\s*(\\d+(?:[.,]\\d+)?)\\s*[|,]\\s*${_QN}\\s*$`, "i"), map: m => [m[1], m[2], m[3]] },
+  { re: new RegExp(`^(.*[a-z)\\]])\\s+(\\d+(?:[.,]\\d+)?)\\s+${_QN}\\s*$`, "i"), map: m => [m[1], m[2], m[3]] },
+  { re: new RegExp(`^(.*?\\S)\\s*[|,]?\\s+\\$\\s*(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:[.,]\\d+)?)\\s*$`, "i"), map: m => [m[1], 1, m[2]] },
+  { re: /^(.*[a-z)\]].*?)\s+(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d{1,2})?)\s*$/i, map: m => [m[1], 1, m[2]] }
+];
+function _qNum(s) {
+  let t = String(s ?? "").replace(/[$\s]/g, "");
+  t = /^\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) ? t.replace(/,/g, "") : t.replace(",", ".");
+  return Number(t);
+}
 export function parseQuoteLines(text = "") {
   const lines = [], errors = [];
   let notes = "";
   for (let raw of String(text).split(/\n|;/)) {
-    raw = raw.replace(/^\s*(\d+[.)]|[-•*])\s+/, "").trim();
-    if (!raw) continue;
+    raw = raw.replace(/^\s*(\d+[.)]|[-•*])\s+/, "").replace(/\t+/g, " | ").replace(/\s+/g, " ").trim();
+    if (!raw || /^#/.test(raw)) continue;
     const n = raw.match(/^(notes?|terms?)\s*[:\-]\s*(.+)$/i);
     if (n) { notes += (notes ? "\n" : "") + n[2].trim(); continue; }
-    const num = s => Number(String(s).replace(",", "."));
-    let m, item, qty = 1, price;
-    if ((m = raw.match(/^(.*?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*(?:@|at)\s*\$?\s*(\d+(?:[.,]\d+)?)\s*$/i))) { item = m[1]; qty = num(m[2]); price = num(m[3]); }
-    else if ((m = raw.match(/^(\d+(?:[.,]\d+)?)\s*[x×*]?\s+(.*?)\s*(?:@|at)\s*\$?\s*(\d+(?:[.,]\d+)?)\s*$/i))) { qty = num(m[1]); item = m[2]; price = num(m[3]); }
-    else if ((m = raw.match(/^(.*?)\s*(?:@|at|=|:|-{1,2})\s*\$?\s*(\d+(?:[.,]\d+)?)\s*$/i))) { item = m[1]; price = num(m[2]); }
+    let item, qty = 1, price;
+    for (const f of _QRX) {
+      const m = raw.match(f.re);
+      if (!m) continue;
+      const [i, q, p] = f.map(m);
+      if (/(^|\s)[x×*@]$/i.test(String(i).trim())) continue;            // "Cement x 20" has no price
+      item = i; qty = _qNum(q); price = _qNum(p);
+      break;
+    }
     if (!item || !(price >= 0) || !(qty > 0)) { errors.push(raw); continue; }
-    item = item.replace(/[\s,:-]+$/, "").trim();
+    item = item.replace(/[\s,:|-]+$/, "").trim();
+    if (!item) { errors.push(raw); continue; }
     lines.push({ item: item.slice(0, 120), qty, unit: price, total: Math.round(qty * price * 100) / 100 });
   }
   return { lines, notes, errors, total: Math.round(lines.reduce((s, l) => s + l.total, 0) * 100) / 100 };
 }
 
+// 💳 One place to make a Pay button for a customer.
+//   Zimbabwe number → services/zqPayments.js (zqp_pay_<REF>), as before.
+//   Any other number (diaspora: +27, +44 …) → Inbox payment (services/zqConcierge.js,
+//   zqi_pay_<ref>): the customer types any Zimbabwe EcoCash / OneMoney number to pay from.
+async function makePayButton(req, amount, description, orderRef) {
+  try {
+    const { createPaymentRequest } = await import("./zqPayments.js");
+    const pr = await createPaymentRequest({ phone: req.customerPhone, amount, purpose: "other",
+      description, orderRef, name: req.customerName || "", requestedBy: "quote desk" });
+    return { ref: pr.reference, kind: "zqp" };
+  } catch (e) {
+    if (/^263\d{9}$/.test(normPhone(req.customerPhone))) throw e;   // a real problem for a Zimbabwe number
+    const { createPayRequest } = await import("./zqConcierge.js");
+    const pr = await createPayRequest(req.customerPhone, { amount, desc: description, by: "quote desk", orderRef: String(req._id) });
+    return { ref: pr.ref, kind: "inbox" };
+  }
+}
+const payBtnId = (ref, kind) => kind === "inbox" ? `zqi_pay_${String(ref).toLowerCase()}` : `zqp_pay_${ref}`;
+
 function quoteDeliveryItems(req, q, qi) {
   const id = String(req._id);
   const answered = !!q.response;
-  const payBtn = q.payRef && !answered ? { id: `zqp_pay_${q.payRef}`, title: `💳 Pay ${money(q.total)}`.slice(0, 20) } : null;
+  const payBtn = q.payRef && !answered ? { id: payBtnId(q.payRef, q.payKind), title: `💳 Pay ${money(q.total)}`.slice(0, 20) } : null;
   return [{
     type: "doc", link: q.pdfUrl, filename: q.filename || `${q.number}.pdf`,
     caption: `📄 Quotation ${q.number}${q.plain ? "" : q.kind === "seller" && q.sellerName ? ` - ${q.sellerName}` : " - ZimQuote"}`,
     text: q.caption
-      ? `${q.caption}\n\n💵 *Total: ${money(q.total)}*${payBtn ? "\nTap *Pay* to pay with EcoCash or OneMoney." : ""}`
+      ? `${q.caption}\n\n💵 *Total: ${money(q.total)}*${payBtn ? (q.payKind === "inbox" ? "\nTap *Pay* to pay from any Zimbabwe EcoCash / OneMoney number." : "\nTap *Pay* to pay with EcoCash or OneMoney.") : ""}`
       :
       `🧾 *Your quotation is ready* (${qRef(req)})\n\n` +
       q.lines.slice(0, 8).map(l => `• ${l.item} × ${l.qty} = ${money(l.total)}`).join("\n") +
@@ -950,11 +997,15 @@ function quoteDeliveryItems(req, q, qi) {
   }];
 }
 
+// draft:true = PREVIEW: the PDF is made exactly as the customer will see it, but
+// with no quote number, nothing booked, nothing sent and no payment request.
+// It is kept in req.draftQuote until "Send" (sendDraftQuote) makes the real one.
 export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimquote", supplierId = null, sellerNameOverride = "", send = true,
-                                                 markupPct = 0, plain = false, caption = "", payButton = false } = {}) {
+                                                 markupPct = 0, plain = false, caption = "", payButton = false, draft = false } = {}) {
   const req = await getReq(reqId);
   if (!req) throw new Error("Request not found");
   if (!lines?.length) throw new Error("Add at least one line with a price.");
+  const rawLines = lines.map(l => ({ item: l.item, qty: Number(l.qty) || 1, unit: Number(l.unit) || 0, total: Number(l.total) || 0 }));
   // Markup: added to every unit price (e.g. 15 → +15%). The customer only sees the result.
   const mk = Math.max(0, Math.min(500, Number(markupPct) || 0));
   if (mk) {
@@ -972,8 +1023,8 @@ export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimq
   // (QT-000045) so they can become an invoice and receipts. No house business
   // configured → the old request-based number (QR-7F3A2-1) is used.
   let house = null;
-  let number = `${qRef(req)}-${(req.quotes || []).length + 1}`;
-  if (kind !== "seller") {
+  let number = draft ? `DRAFT-${qRef(req)}` : `${qRef(req)}-${(req.quotes || []).length + 1}`;
+  if (kind !== "seller" && !draft) {
     try { house = await getHouseBiz(); if (house) number = await nextDocNumber(house._id, "quote"); }
     catch (e) { console.warn("[QDESK] books numbering:", e.message); house = null; number = `${qRef(req)}-${(req.quotes || []).length + 1}`; }
   }
@@ -1001,7 +1052,7 @@ export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimq
   const { filename } = await generatePDF({
     type: "quote", number, date: new Date(),
     billingTo: `${req.customerName ? req.customerName + "\n" : ""}${displayPhone(req.customerPhone)}\nRequest ${qRef(req)}`,
-    notes: [notes, "Valid for 7 days. Prices subject to availability."].filter(Boolean).join("\n"),
+    notes: [draft ? "PREVIEW - not sent yet. The final quotation number is given when it is sent." : "", notes, "Valid for 7 days. Prices subject to availability."].filter(Boolean).join("\n"),
     items: lines.map(l => ({ item: l.item, qty: Number(l.qty) || 1, unit: Number(l.unit) || 0, total: Number(l.total) || 0 })),
     bizMeta
   });
@@ -1012,13 +1063,17 @@ export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimq
     currency: "USD", pdfUrl, filename, createdAt: new Date(), sentAt: send ? new Date() : null, deliveryPending: false,
     caption: String(caption || "").trim().slice(0, 900), markupPct: mk, plain: !!plain, payRef: ""
   };
+  if (draft) {
+    const draftQuote = { ...quote, rawLines, opts: { notes, kind, supplierId: sp?._id ? String(sp._id) : (isObjId(supplierId) ? String(supplierId) : null),
+      sellerNameOverride, markupPct: mk, plain: !!plain, caption: String(caption || "").trim().slice(0, 900), payButton: !!payButton } };
+    await QuoteRequest.updateOne({ _id: reqId }, { $set: { draftQuote, lastActivityAt: new Date() } }, { strict: false });
+    return { quote: draftQuote, pdfUrl, delivered: null, qi: -1, draft: true };
+  }
   // 💳 Pay button: an EcoCash / OneMoney payment request for the total (services/zqPayments.js)
   if (payButton && total > 0) {
     try {
-      const { createPaymentRequest } = await import("./zqPayments.js");
-      const pr = await createPaymentRequest({ phone: req.customerPhone, amount: total, purpose: "other",
-        description: `Quotation ${number}`, orderRef: number, name: req.customerName || "", requestedBy: "quote desk" });
-      quote.payRef = pr.reference;
+      const pb = await makePayButton(req, total, `Quotation ${number}`, number);
+      quote.payRef = pb.ref; quote.payKind = pb.kind;
     } catch (e) { console.warn("[QDESK] pay button:", e.message); }
   }
   if (house) {
@@ -1039,26 +1094,67 @@ export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimq
   return { quote, pdfUrl, delivered, qi };
 }
 
-export async function resendQuote(reqId, qi) {
+/** The previewed draft → the real numbered quotation, sent to the customer (draft removed). */
+export async function sendDraftQuote(reqId, { payButton, caption } = {}) {
+  const req = await getReq(reqId);
+  const d = req?.draftQuote;
+  if (!d?.rawLines?.length) throw new Error("No preview to send - make the preview again.");
+  const o = d.opts || {};
+  const r = await buildAndSendQuote(reqId, {
+    lines: d.rawLines, notes: o.notes || "", kind: o.kind || "zimquote", supplierId: o.supplierId || null,
+    sellerNameOverride: o.sellerNameOverride || "", send: true, markupPct: o.markupPct || 0, plain: !!o.plain,
+    caption: caption !== undefined && caption !== null ? String(caption) : (o.caption || ""),
+    payButton: payButton !== undefined ? !!payButton : !!o.payButton
+  });
+  await QuoteRequest.updateOne({ _id: reqId }, { $unset: { draftQuote: "" } }, { strict: false });
+  return r;
+}
+export async function discardDraftQuote(reqId) {
+  await QuoteRequest.updateOne({ _id: reqId }, { $unset: { draftQuote: "" } }, { strict: false });
+}
+
+// Send (or resend) quotes[qi]. A previewed draft can get its 💳 Pay button and its
+// own message now: payButton → payment request for the total (if it has none yet).
+export async function resendQuote(reqId, qi, { payButton = false, caption = null } = {}) {
   const req = await getReq(reqId);
   const q = req?.quotes?.[qi];
   if (!q) throw new Error("Quotation not found");
+  const extra = {};
+  if (caption !== null && String(caption).trim()) { q.caption = String(caption).trim().slice(0, 900); extra[`quotes.${qi}.caption`] = q.caption; }
+  if (payButton && !q.payRef && Number(q.total) > 0) {
+    try {
+      const pb = await makePayButton(req, q.total, `Quotation ${q.number}`, q.number);
+      q.payRef = pb.ref; q.payKind = pb.kind; extra[`quotes.${qi}.payRef`] = pb.ref; extra[`quotes.${qi}.payKind`] = pb.kind;
+    } catch (e) { console.warn("[QDESK] pay button:", e.message); }
+  }
   const res = await toCustomer(req, quoteDeliveryItems(req, q, qi), { nudge: `Your quotation ${q.number} (${money(q.total)}) is ready. Reply to this message to view it.` });
-  await QuoteRequest.updateOne({ _id: req._id }, { $set: {
+  await QuoteRequest.updateOne({ _id: req._id }, { $set: { ...extra,
     [`quotes.${qi}.sentAt`]: new Date(), [`quotes.${qi}.deliveryPending`]: !res.delivered, lastActivityAt: new Date(),
     ...(["new", "working", "sent_to_sellers"].includes(req.status) ? { status: "quoted" } : {})
   } });
-  await logMsg(String(req._id), { from: "admin", to: "customer", text: `📄 ${q.sentAt ? "Resent" : "Sent"} quotation ${q.number} · ${money(q.total)}${res.delivered ? "" : " (queued)"}`, media: q.pdfUrl });
-  return res;
+  await logMsg(String(req._id), { from: "admin", to: "customer", text: `📄 ${q.sentAt ? "Resent" : "Sent"} quotation ${q.number} · ${money(q.total)}${q.payRef ? " · 💳 Pay button" : ""}${res.delivered ? "" : " (queued)"}`, media: q.pdfUrl });
+  return { ...res, payRef: q.payRef || "" };
 }
 
-export async function messageCustomer(reqId, text, { by = "admin" } = {}) {
+// payAmount → the message gets a 💳 Pay button (EcoCash / OneMoney, services/zqPayments.js)
+export async function messageCustomer(reqId, text, { by = "admin", payAmount = null, payFor = "" } = {}) {
   const req = await getReq(reqId);
   if (!req) throw new Error("Request not found");
   const id = String(req._id);
-  const res = await toCustomer(req, { type: "text", text: `💬 *ZimQuote* (${qRef(req)}):\n\n${text}`, buttons: [{ id: `qd_chat_${id}`, title: "💬 Reply" }, { id: `qd_view_${id}`, title: "📋 My request" }] },
-    { nudge: cut(text, 200) });
-  await logMsg(id, { from: by, to: "customer", text: text + (res.delivered ? "" : " (queued: outside 24h window)") });
+  let payRef = "", payKind = "zqp", amt = 0;
+  if (payAmount !== null && String(payAmount).trim() !== "") {
+    amt = Math.round(Number(String(payAmount).replace(/[^0-9.]/g, "")) * 100) / 100;
+    if (!(amt >= 0.5 && amt <= 20000)) throw new Error("Enter a payment amount between $0.50 and $20,000.");
+    const pb = await makePayButton(req, amt, cut(payFor || `ZimQuote ${qRef(req)}`, 100), qRef(req));
+    payRef = pb.ref; payKind = pb.kind;
+  }
+  const body = payRef ? `${text}\n\n💳 *Amount: ${money(amt)}*${payFor ? ` - ${cut(payFor, 120)}` : ""}\n${payKind === "inbox" ? "Tap *Pay* to pay from any Zimbabwe EcoCash / OneMoney number." : "Tap *Pay* to pay with EcoCash or OneMoney."}` : text;
+  const buttons = payRef
+    ? [{ id: payBtnId(payRef, payKind), title: `💳 Pay ${money(amt)}`.slice(0, 20) }, { id: `qd_chat_${id}`, title: "💬 Reply" }, { id: `qd_view_${id}`, title: "📋 My request" }]
+    : [{ id: `qd_chat_${id}`, title: "💬 Reply" }, { id: `qd_view_${id}`, title: "📋 My request" }];
+  const res = await toCustomer(req, { type: "text", text: `💬 *ZimQuote* (${qRef(req)}):\n\n${body}`, buttons },
+    { nudge: cut(payRef ? `${text} Amount ${money(amt)} - reply to pay.` : text, 200) });
+  await logMsg(id, { from: by, to: "customer", text: text + (payRef ? ` · 💳 Pay ${money(amt)} (${payRef})` : "") + (res.delivered ? "" : " (queued: outside 24h window)") });
   await QuoteRequest.updateOne({ _id: id, status: "new" }, { $set: { status: "working" } });
   return res;
 }

@@ -66,6 +66,7 @@ const QuoteSchema = new mongoose.Schema({
   markupPct:  { type: Number, default: 0 },            // % added to every unit price
   plain:      { type: Boolean, default: false },       // PDF without logo / company details
   payRef:     { type: String, default: "" },           // ZqPayment reference (💳 Pay button), if added
+  payKind:    { type: String, default: "" },           // "" / "zqp" = services/zqPayments.js · "inbox" = zq_payreq (non-Zimbabwe numbers)
   respondedAt:{ type: Date, default: null },
   // Books link: ZimQuote quotes are also saved as a real quotation (QT-…) in
   // the admin's own business books, so they can become an invoice + receipts.

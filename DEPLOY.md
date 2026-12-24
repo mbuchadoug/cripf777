@@ -1,84 +1,82 @@
-# ZimQuote Phase 1 + 2 - Requests, Inbox, Pay buttons, Request alerts  (v2026-12-24)
+# ZimQuote - Quote Desk upgrade + Phase 1 + 2  (v2026-12-24 evening)
 
-This zip has **everything from Phase 1** plus Phase 2, so deploy it even if Phase 1 isn't live yet.
+One zip with **everything** (requests-only bot, Inbox, request alerts, and the new
+Quote Desk). Deploy it whether or not you already uploaded Phase 1 / Phase 2.
 
-## Phase 2 - what's new
-### 🔔 Every request reaches 0771446827 on WhatsApp - guaranteed
-A watchdog checks every 30 s and sends each new request **once**, with the web link to act on it:
-| Request | Opens |
+## Quote Desk - what's new
+### Why your quote failed
+You typed `40-METRE BOREHOLE DRILLING & CASING x 1 x 1900`. The old reader only knew
+`Item x qty @ price`. It now reads all of these (the old formats still work the same):
+| Typed | Read as |
 |---|---|
-| 📝 Quote request (Request a Quote / Get Prices) | /zq-admin/quote-desk/… |
-| ⚡ Book a Service - biker, truck, plumber, electrician, groceries for family | /zq-admin/jobs/… |
-| 🏍️ Biker request (rider flow) | /zq-admin/biker-jobs/… |
-| 🚚 Truck owner waiting for approval | /zq-admin/trucks/… |
-| 🏍️ New rider registered | /zq-admin/bikers/… |
-| 🛒 Grocery order PAID | /zq-admin/grocery/orders |
-| 💬 Question / message / 📷 photo / file (max 1 alert per chat per 10 min) | /zq-admin/inbox/… |
-| 💳 Inbox payment received | /zq-admin/inbox/… |
+| `Borehole drilling x 1 x 1900` | 1 × $1,900 |
+| `Cement 50kg x 20 @ 9.50` · `20 x cement @ 9.5` · `Delivery @ 15` | as before |
+| `Cement, 20, 9.50` · `Cement | 20 | 9.50` · pasted from Excel | 20 × $9.50 |
+| `Cement 50kg 20 9.50` | 20 × $9.50 |
+| `Call-out fee $25` · `Labour 120` | 1 × $25 · 1 × $120 |
+| `$1,900.00` · `1,250` · `9,50` | 1900 · 1250 · 9.50 |
+The WhatsApp admin quote flow uses the same reader, so it benefits too.
 
-- Inside 24 h → normal message. **Outside 24 h → the approved `zq_ride_update` template**, so it is never silently dropped.
-- No doubles: if a flow already reached you (Book a Service alerts with its own template fallback; Quote Desk texts you when you're inside 24 h), the watchdog skips it.
-- Requests created by you on the web are not alerted. Requests older than 10 min at restart are not re-sent.
-- More numbers: `ZQ_REQUEST_ALERT_PHONES=263771446827,263789901058`. Off: `ZQ_REQUEST_ALERTS=off`.
+### A simple line table (products and services)
+- **📦 Products / 🔧 Services** switch with one-tap lines: Delivery, Transport… / Labour,
+  Call-out fee, Materials, Transport, Site visit. Services is picked automatically for jobs
+  (borehole, repair, plumbing…).
+- Columns: **Description · Qty · Unit price · Total** - totals and the customer's price
+  (with your markup) update as you type. **Enter** = next line. Incomplete lines are marked
+  and skipped.
+- Starts filled with the customer's own items (you just add prices).
+- **✍️ Paste lines** box still there (seller prices, Excel) → *Add these to the table*.
 
-### 📷 Photos & files in the Inbox
-- A photo or document nobody else was waiting for (not a logo, school brochure, rider ID, booking photo, quote photo or mail attachment) used to be **ignored**. Now it goes to the Inbox, the customer is told *"Got your photo - it's with our team"*, and you're alerted.
-- Files are stored privately in `private/inbox/` (only logged-in admins can open them).
+### 👁 Preview before sending
+- **👁 Preview PDF** makes the PDF exactly as the customer will see it, shown on the page.
+  It is marked *PREVIEW*, uses **no quote number**, books **nothing**, sends **nothing**.
+- Then: **📤 Send this to the customer** (tick 💳 Pay button, edit the message) ·
+  **✏️ Edit these lines** (back into the table) · **🗑 Discard preview**.
+- Sending makes the real numbered quotation (QT-… in your books) from the same lines.
+- **📤 Create & send now** and **📄 Create PDF only** still work as before.
 
-### 📎 Send files & 💳 pay buttons from the web
-In a conversation, the reply box now has:
-- **📎 Photo or PDF** (max 16 MB, inside 24 h - WhatsApp rule). The text becomes the caption.
-- **💳 Amount + "Payment is for"** → the message gets a **💳 Pay with EcoCash** button.
-  Customer taps → pay from this number or another → EcoCash / OneMoney PIN prompt (Paynow) →
-  receipt to the customer, *"Payment received"* alert to you, shown in the thread.
-  Outside 24 h the template says *"Reply PAY to pay with EcoCash"* - typing **PAY** opens it.
-- **💳 Payments** panel per customer: 🔄 Check · 💵 Paid cash (sends the receipt) · Cancel.
+### 💬 Chat with 💳 pay buttons
+- The **Conversation** box has *Ask for payment $* + *what for* (e.g. "50% deposit") → the
+  message gets a **💳 Pay** button. Customer replies come back to the same conversation.
 
-## Phase 1 (same as before)
-No seller search lists; typed needs → Get Prices (Quote Desk) / Book a Service; questions → Inbox;
-"What do you need?" for old search buttons; schools & tutors search kept; smart links kept;
-rider-link bookings → Book a Service; new main menu with 💬 Ask ZimQuote; admin 💬 Inbox.
+### 🌍 Diaspora customers can now pay
+This customer is **+27** (South Africa). EcoCash payment requests only accept Zimbabwe
+numbers, so foreign customers never got a Pay button. Now, for a non-Zimbabwe number, the
+Pay button asks them for **any Zimbabwe EcoCash / OneMoney number** (e.g. family at home)
+and sends the PIN prompt there. Zimbabwe customers get exactly the same Pay button as before.
+When a diaspora payment comes in you get the *💳 Payment received* alert - record it in
+the Quote Desk books (Record payment) as usual.
 
-## Files
+## Fix to Phase 2
+Inbox pay buttons now use their own ids (`zqi_…`). In the Phase 2 zip they shared the
+Quote Desk's `zqp_…` ids, and a customer tapping **Pay** on a quotation could have been told
+the link expired. If you already deployed Phase 2, deploying this zip fixes it.
+
+## Files (12)
 | File | |
 |---|---|
-| `services/zqConcierge.js` | NEW - requests / questions / inbox / media / pay requests |
-| `services/zqRequestAlerts.js` | NEW - 🔔 request watchdog |
-| `routes/zqInboxAdmin.js` | NEW - 💬 Inbox pages (files, payments) |
-| `routes/meta_webhook.js` | unclaimed photos / documents → Inbox (CRLF kept) |
-| `services/chatbotEngine.js` | Phase 1 hooks (CRLF kept) |
-| `services/metaMenus.js` | Phase 1 menus (CRLF kept) |
-| `services/sellerSearchList.js` | Phase 1 safety net (CRLF kept) |
-| `routes/supplierAdmin.js` | Inbox nav + registration + reply button (CRLF kept) |
-
-No model changes. New collections: `zq_inbox`, `zq_inbox_threads`, `zq_payreq`. The watchdog marks
-handled requests with `zqAlertedAt` / `zqAlertedPendingAt` / `zqAlertedPaidAt` (extra fields, harmless).
-Uses packages you already have: multer, form-data, axios, Paynow (`services/paynow.js`).
+| `services/quoteDesk.js` | line reader, preview/draft, send-draft, chat pay, diaspora pay |
+| `routes/quoteDeskAdmin.js` | new quotation panel, preview, chat pay |
+| `routes/quoteEditorClient.js` | NEW - the line-table script |
+| `models/quoteRequest.js` | + `payKind` on quotes (1 line) |
+| `services/zqConcierge.js` | Inbox (Phase 1+2) + the pay-button fix |
+| `services/zqRequestAlerts.js` · `routes/zqInboxAdmin.js` | Phase 2 (unchanged) |
+| `routes/meta_webhook.js` · `services/chatbotEngine.js` · `services/metaMenus.js` · `services/sellerSearchList.js` · `routes/supplierAdmin.js` | Phase 1/2 (unchanged, CRLF kept) |
 
 ## Deploy
 ```bash
 cd /var/www/cripf777
-mkdir -p ~/bak-p2 && cp services/chatbotEngine.js services/metaMenus.js services/sellerSearchList.js routes/supplierAdmin.js routes/meta_webhook.js ~/bak-p2/ 2>/dev/null
-# upload the 8 files
+mkdir -p ~/bak-qd && cp services/quoteDesk.js routes/quoteDeskAdmin.js models/quoteRequest.js ~/bak-qd/
 mkdir -p private/inbox
+# upload the 12 files
 pm2 restart cripfcnt
-pm2 logs cripfcnt --lines 120 | grep -E "ZQ CONCIERGE|REQUEST ALERT|SELLER PICK|SUPPLIER ADMIN"
 ```
-You should see:
-```
-[ZQ CONCIERGE] loaded v2026-12-24 - seller search OFF (requests only)
-[REQUEST ALERT] v2026-12-24 watching quotes, bookings, bikers, trucks, riders, groceries, inbox → 263771446827
-[SELLER PICK] module loaded: v5-requests-only-guard
-[SUPPLIER ADMIN] loaded: 💬 Inbox + requests-only (v2026-12-24)
-```
-Each alert logs `[REQUEST ALERT] quote QR-… → 263771446827:template` (or `:text`).
+Open a quote request → you should see the line table with **👁 Preview PDF**.
 
-## Test on your phone (5 minutes) - use a number that is NOT an admin
-1. Book a biker (Book a Service → Biker) → within 30 s 0771446827 gets **🔔 New booking** with the Jobs Desk link.
-2. Type `cement 20 bags avondale` → ✅ Get Prices → 0771446827 gets **🔔 New quote request** (if you haven't messaged the bot in 24 h; otherwise the Quote Desk's own message).
-3. Send a photo → *"Got your photo"* → it shows in /zq-admin/inbox.
-4. In the Inbox reply with an amount `1` → tap **💳 Pay with EcoCash** on the phone → pay $1 → receipt + **💳 Payment received** alert.
+## Test (3 minutes)
+1. Open QR-0E38B → table shows "Borehole drilling…" → type 1900 in Unit price → **👁 Preview PDF**.
+2. Check the PDF on the page → **📤 Send this to the customer** with 💳 Pay ticked.
+3. In Conversation: "Deposit please" + amount `1` → Send → check the customer gets a Pay button.
 
 ## Rollback
-Copy the 5 files back from `~/bak-p2/` and restart. The 3 new files are harmless if left.
-Switches: `ZQ_SELLER_SEARCH=on` (old search), `ZQ_BIKER_MODE=riders`, `ZQ_REQUEST_ALERTS=off`.
+Copy the 3 files back from `~/bak-qd/` and restart (`quoteEditorClient.js` is harmless if left).

@@ -17,9 +17,10 @@ import {
   suggestSellers, sendToSellers, buildAndSendQuote, messageCustomer, messageSeller,
   forwardSellerReply, shareContacts, setStatus, adminCreateRequest, parseQuoteLines,
   quoteRequestLink, quotePlainLink, quoteWebLink, getQuoteShortLink, createQuoteShortLink, QUOTE_SHORT_MESSAGE,
-  qRef, displayPhone, normPhone, resendQuote,
+  qRef, displayPhone, normPhone, resendQuote, sendDraftQuote, discardDraftQuote,
   sendInvoice, recordPayment, recordCost, booksSummary, syncBooks
 } from "../services/quoteDesk.js";
+import { QUOTE_EDITOR_JS } from "./quoteEditorClient.js";
 
 const isId = id => /^[a-f0-9]{24}$/i.test(String(id || ""));
 const money = n => `$${(Math.round((Number(n) || 0) * 100) / 100).toFixed(2)}`;
@@ -171,6 +172,15 @@ ${nav("new")}${flash(req)}
   // ═══════════════════════════════════════════════════════════════════════════
   // REQUEST DETAIL
   // ═══════════════════════════════════════════════════════════════════════════
+  // Quotation editor script (no ".js" ending - nginx serves those itself) + the shared line reader
+  router.get("/quote-desk-editor-js", requireSupplierAdmin, (req, res) => {
+    res.type("application/javascript").set("Cache-Control", "private, max-age=300").send(QUOTE_EDITOR_JS);
+  });
+  router.post("/quote-desk/parse-lines", requireSupplierAdmin, (req, res) => {
+    const p = parseQuoteLines(String(req.body?.text || "").slice(0, 20000));
+    res.json({ lines: p.lines, errors: p.errors, notes: p.notes, total: p.total });
+  });
+
   router.get("/quote-desk/:id", requireSupplierAdmin, async (req, res) => {
     if (!isId(req.params.id)) return res.redirect("/zq-admin/quote-desk");
     try {
@@ -302,6 +312,31 @@ ${nav("new")}${flash(req)}
   <p class="muted" style="font-size:12px;margin-top:8px">Saved in your business books - invoices, receipts and costs show in your normal reports. Fully paid → request marked 🏆 Won with commission = paid − costs.</p></div>`;
 
       const sellerOpts = (r.sellers || []).filter(s => isId(String(s.supplierId))).map(s => `<option value="${s.supplierId}">${esc(s.name)}${s.status === "replied" ? " (replied)" : ""}</option>`).join("");
+      // Quotation editor: start from the request's own items (prices blank) unless a draft is being edited
+      const looksService = /\b(drill|borehole|repair|fix|install|plumb|electric|wiring|build|paint|tiling|weld|clean|labour|service|job|work|mend|construct|roof|fit)/i.test(r.text || "");
+      const initRows = (r.items || []).filter(i => i?.name).slice(0, 20).map(i => ({ item: String(i.name).slice(0, 120), qty: Number(i.qty) > 0 ? Number(i.qty) : 1, unit: "" }));
+      const dq = r.draftQuote;
+      const draftPanel = dq?.pdfUrl ? `
+  <div style="border:2px solid #93c5fd;background:#eff6ff;border-radius:12px;padding:14px;margin-bottom:16px">
+    <h4 style="margin:0 0 6px">👁 Preview - not sent yet <small class="muted">(${fmt(dq.createdAt)})</small></h4>
+    <div style="display:flex;gap:16px;flex-wrap:wrap">
+      <iframe src="${esc(dq.pdfUrl)}" style="flex:1;min-width:300px;height:480px;border:1px solid #cbd5e1;border-radius:8px;background:#fff"></iframe>
+      <div style="flex:1;min-width:260px">
+        <table><tbody>${(dq.lines || []).map(l => `<tr><td>${esc(l.item)}</td><td>× ${esc(l.qty)}</td><td style="text-align:right">${money(l.total)}</td></tr>`).join("")}
+          <tr><td colspan="2"><strong>Total${dq.markupPct ? ` (incl. ${dq.markupPct}% markup)` : ""}</strong></td><td style="text-align:right"><strong>${money(dq.total)}</strong></td></tr></tbody></table>
+        <p class="muted" style="font-size:12px;margin:8px 0">${dq.kind === "seller" ? `🏪 As ${esc(dq.sellerName || "seller")}'s quote` : dq.plain ? "📄 Plain PDF" : "🟢 ZimQuote quote"} · the real quotation number is given when you send.</p>
+        <form method="POST" action="/zq-admin/quote-desk/${id}/send-draft">
+          <label style="display:block;margin-bottom:6px"><input type="checkbox" name="pay" value="1" ${dq.opts?.payButton !== false ? "checked" : ""}> 💳 Add Pay button (EcoCash) for ${money(dq.total)}</label>
+          <textarea name="caption" rows="2" style="width:100%" placeholder="Message sent with the PDF (optional)">${esc(dq.opts?.caption || "")}</textarea>
+          <button class="btn btn-green" style="margin-top:6px">📤 Send this to the customer</button>
+        </form>
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-sm btn-gray" onclick="qeLoad(${esc(JSON.stringify(dq.rawLines || []))})">✏️ Edit these lines</button>
+          <form method="POST" action="/zq-admin/quote-desk/${id}/discard-draft" style="display:inline"><button class="btn btn-sm btn-gray">🗑 Discard preview</button></form>
+        </div>
+      </div>
+    </div>
+  </div>` : "";
 
       res.send(layout(`Quote: ${qRef(r)}`, `
 ${nav("")}${flash(req)}
@@ -323,19 +358,39 @@ ${nav("")}${flash(req)}
     <button>Update status</button></form>
 </div>
 
-<div class="panel">
-  <h3>🧾 Make a quotation (PDF → customer on WhatsApp)</h3>
-  <form method="POST" action="/zq-admin/quote-desk/${id}/quote" class="edit-form">
-    <div class="fg full"><label>Lines - one per line: <code>Item x qty @ price</code></label>
-      <textarea name="lines" id="qlines" rows="6" placeholder="Cement 50kg x 20 @ 9.50&#10;River sand 3m3 x 1 @ 45&#10;Delivery @ 15" oninput="preview()"></textarea></div>
-    <div class="fg full"><label>Notes / terms on the PDF (optional)</label><input name="notes" placeholder="Delivery Friday · pay on delivery (cash / EcoCash)"></div>
+<div class="panel" id="quote">
+  <h3>🧾 Make a quotation <small class="muted">(PDF → customer on WhatsApp)</small></h3>
+  ${draftPanel}
+  <form method="POST" action="/zq-admin/quote-desk/${id}/quote" class="edit-form" id="qe-form">
+    <div id="qe-root" data-init="${esc(JSON.stringify(initRows))}">
+      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+        <label><input type="radio" name="qmode" value="product" ${looksService ? "" : "checked"}> 📦 Products</label>
+        <label><input type="radio" name="qmode" value="service" ${looksService ? "checked" : ""}> 🔧 Services / jobs</label>
+        <span id="qe-chips" style="display:flex;gap:6px;flex-wrap:wrap"></span>
+      </div>
+      <div style="overflow-x:auto"><table>
+        <thead><tr><th style="min-width:280px">Description</th><th>Qty</th><th>Unit price $</th><th style="text-align:right">Total</th><th></th></tr></thead>
+        <tbody id="qe-rows"></tbody>
+      </table></div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0">
+        <button type="button" class="btn btn-sm btn-blue" id="qe-add">➕ Add line</button>
+        <span class="muted" style="font-size:12px">Enter = next line · lines without a price are skipped</span>
+      </div>
+      <div id="qe-sum" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:10px"></div>
+      <details id="qe-pastebox" style="margin-bottom:10px"><summary style="cursor:pointer">✍️ Paste or type lines instead (e.g. from a seller or Excel)</summary>
+        <div class="fg full" style="margin-top:8px"><textarea name="lines" id="qlines" rows="4" placeholder="Borehole drilling x 1 x 1900&#10;Cement 50kg x 20 @ 9.50&#10;Call-out fee $25&#10;Labour 120"></textarea></div>
+        <button type="button" class="btn btn-sm btn-gray" id="qe-paste-btn">⬆ Add these to the table</button> <span id="qe-pastemsg" style="font-size:12px"></span>
+        <p class="muted" style="font-size:12px;margin-top:6px">Any of these work: <code>Item x qty @ price</code> · <code>Item x qty x price</code> · <code>Item, qty, price</code> · <code>Item qty price</code> · <code>Item $price</code>. Lines starting with # are notes for you only.</p>
+      </details>
+      <input type="hidden" name="rowsJson" id="qe-json" value="[]">
+    </div>
+    <div class="fg full"><label>Notes / terms on the PDF (optional)</label><input name="notes" placeholder="Delivery Friday · 50% deposit to start · pay on delivery (cash / EcoCash)"></div>
     <div class="form-grid">
-      <div class="fg"><label>Your markup %</label><input name="markup" id="qmk" type="number" step="0.5" min="0" max="500" value="0" oninput="preview()"></div>
+      <div class="fg"><label>Your markup %</label><input name="markup" id="qmk" type="number" step="0.5" min="0" max="500" value="0"></div>
       <div class="fg"><label>&nbsp;</label><label style="white-space:nowrap"><input type="checkbox" name="plain" value="1"> 📄 Plain PDF - no logo or company details</label></div>
       <div class="fg"><label>&nbsp;</label><label style="white-space:nowrap"><input type="checkbox" name="pay" value="1" checked> 💳 Add Pay button (EcoCash) for the total</label></div>
     </div>
-    <div class="fg full"><label>Message sent with the PDF (optional - replaces the standard text)</label><textarea name="caption" rows="2" placeholder="Hi! Here's your quotation for the cement and sand - delivery Friday. Tap Pay to confirm."></textarea></div>
-    <div id="qprev" class="muted" style="margin:6px 0 12px;white-space:pre-wrap"></div>
+    <div class="fg full"><label>Message sent with the PDF (optional - replaces the standard text)</label><textarea name="caption" rows="2" placeholder="Hi! Here's your quotation - drilling can start Monday. Tap Pay to confirm."></textarea></div>
     <div class="form-grid">
       <div class="fg"><label>Quote as</label><select name="kind" id="qkind" onchange="document.getElementById('sellerbox').style.display=this.value==='seller'?'grid':'none'">
         <option value="zimquote">🟢 ZimQuote quote</option><option value="seller">🏪 A seller's quote</option></select></div>
@@ -344,7 +399,8 @@ ${nav("")}${flash(req)}
         <div class="fg"><label>…or seller name</label><input name="sellerName" placeholder="Off-platform seller name"></div>
       </div>
     </div>
-    <div class="form-actions"><button class="btn btn-green" name="send" value="1">📤 Create PDF &amp; send to customer</button>
+    <div class="form-actions"><button class="btn btn-blue" name="send" value="preview">👁 Preview PDF</button>
+      <button class="btn btn-green" name="send" value="1">📤 Create &amp; send now</button>
       <button class="btn btn-gray" name="send" value="0">📄 Create PDF only</button></div>
   </form>
   ${quoteRows ? `<table style="margin-top:14px"><thead><tr><th>Quotation</th><th>As</th><th>Total</th><th>Sent</th><th>Customer</th><th></th></tr></thead><tbody>${quoteRows}</tbody></table>` : ""}
@@ -371,28 +427,18 @@ ${OPEN.includes(r.status) ? `<div class="panel"><h3>🔎 Suggested sellers <smal
 
 <div class="panel"><h3>💬 Conversation</h3>
   <div style="max-height:520px;overflow-y:auto;padding:6px;border:1px solid #e2e8f0;border-radius:10px">${thread || "<p class='muted'>No messages yet.</p>"}</div>
-  <form method="POST" action="/zq-admin/quote-desk/${id}/message" style="display:flex;gap:8px;margin-top:10px">
-    <textarea name="text" rows="2" required placeholder="Message the customer on WhatsApp…" style="flex:1"></textarea><button class="btn btn-blue">Send</button></form></div>
+  <form method="POST" action="/zq-admin/quote-desk/${id}/message" style="margin-top:10px">
+    <div style="display:flex;gap:8px"><textarea name="text" rows="2" required placeholder="Message the customer on WhatsApp… they reply here" style="flex:1"></textarea><button class="btn btn-blue">Send</button></div>
+    <div class="filter-form" style="margin-top:6px;flex-wrap:wrap">
+      <input name="payAmount" inputmode="decimal" placeholder="💳 Ask for payment $ (optional)" style="width:220px">
+      <input name="payFor" placeholder="What for, e.g. 50% deposit" style="flex:1;min-width:200px">
+    </div>
+    <small class="muted">With an amount, the message gets a 💳 Pay button (EcoCash / OneMoney) - e.g. a deposit before work starts.</small></form></div>
 
 <div class="panel"><h3>🗒 Admin note</h3>
   <form method="POST" action="/zq-admin/quote-desk/${id}/note"><textarea name="adminNote" rows="2" style="width:100%">${esc(r.adminNote || "")}</textarea><button class="btn btn-sm btn-gray">Save</button></form></div>
 
-<script>
-function parse(t){var out=[],tot=0;t.split(/\\n|;/).forEach(function(raw){raw=raw.replace(/^\\s*(\\d+[.)]|[-•*])\\s+/,"").trim();if(!raw||/^(notes?|terms?)\\s*[:\\-]/i.test(raw))return;var m,i,q=1,p,n=function(s){return Number(String(s).replace(",","."))};
-if(m=raw.match(/^(.*?)\\s*[x×*]\\s*(\\d+(?:[.,]\\d+)?)\\s*(?:@|at)\\s*\\$?\\s*(\\d+(?:[.,]\\d+)?)\\s*$/i)){i=m[1];q=n(m[2]);p=n(m[3]);}
-else if(m=raw.match(/^(\\d+(?:[.,]\\d+)?)\\s*[x×*]?\\s+(.*?)\\s*(?:@|at)\\s*\\$?\\s*(\\d+(?:[.,]\\d+)?)\\s*$/i)){q=n(m[1]);i=m[2];p=n(m[3]);}
-else if(m=raw.match(/^(.*?)\\s*(?:@|at|=|:|-{1,2})\\s*\\$?\\s*(\\d+(?:[.,]\\d+)?)\\s*$/i)){i=m[1];p=n(m[2]);}
-if(i&&p>=0){var t2=Math.round(q*p*100)/100;tot+=t2;out.push("✔ "+i.trim()+" × "+q+" @ $"+p.toFixed(2)+" = $"+t2.toFixed(2));}else out.push("⚠ not read: "+raw);});
-return out.length?out.join("\\n")+"\\nTotal: $"+(Math.round(tot*100)/100).toFixed(2):"";}
-function preview(){var t=parse(document.getElementById("qlines").value);var mk=Number((document.getElementById("qmk")||{}).value||0);
- if(t&&mk>0){var m=t.match(/Total: \\$([\\d.]+)$/);if(m){t+="\\nWith "+mk+"% markup: $"+(Math.round(Number(m[1])*(1+mk/100)*100)/100).toFixed(2)+" (customer sees this)";}}
- document.getElementById("qprev").textContent=t;}
-function useLines(b){var el=document.getElementById("qlines");el.value=(el.value?el.value.replace(/\\s+$/,"")+"\\n":"")+b.getAttribute("data-lines");
- el.focus();preview();window.scrollTo({top:el.getBoundingClientRect().top+window.scrollY-120,behavior:"smooth"});}
-function useReply(t,sid){var el=document.getElementById("qlines");el.value=(el.value?el.value+"\\n":"")+"# from seller: "+t.replace(/\\n/g," ")+"\\n";
- if(sid){document.getElementById("qkind").value="seller";document.getElementById("sellerbox").style.display="grid";document.getElementById("qsid").value=sid;}
- el.focus();preview();window.scrollTo({top:el.getBoundingClientRect().top+window.scrollY-120,behavior:"smooth"});}
-</script>`));
+<script src="/zq-admin/quote-desk-editor-js"></script>`));
     } catch (e) { res.send(layout("Quote Desk", `<div class="alert red">${esc(e.message)}</div>`)); }
   });
 
@@ -420,14 +466,23 @@ function useReply(t,sid){var el=document.getElementById("qlines");el.value=(el.v
     const b = req.body || {};
     const raw = String(b.lines || "").split("\n").filter(l => !/^\s*#/.test(l)).join("\n");   // "# from seller" helper lines are ignored
     const p = parseQuoteLines(raw);
-    if (!p.lines.length) throw new Error("No priced lines found. Use: Item x qty @ price");
+    // Lines from the table editor (rowsJson) + anything typed / pasted in the text box
+    let rowsIn = [];
+    try { rowsIn = JSON.parse(String(b.rowsJson || "[]")); } catch (_) { rowsIn = []; }
+    const rowLines = (Array.isArray(rowsIn) ? rowsIn : []).slice(0, 80).map(x => ({ item: String(x?.item || "").trim().slice(0, 120), qty: Number(x?.qty), unit: Number(x?.unit) }))
+      .filter(l => l.item && l.qty > 0 && l.unit >= 0).map(l => ({ ...l, total: Math.round(l.qty * l.unit * 100) / 100 }));
+    p.lines = [...rowLines, ...p.lines];
+    if (!p.lines.length) throw new Error(p.errors.length ? `Couldn't read: "${p.errors[0]}". Fill in the table (description, qty, price) or type e.g. Borehole drilling x 1 x 1900` : "Add at least one line with a description, quantity and price.");
+    const preview = b.send === "preview";
     const kind = b.kind === "seller" ? "seller" : "zimquote";
     if (kind === "seller" && !isId(b.sid) && !String(b.sellerName || "").trim()) throw new Error("Choose a seller or type the seller's name.");
     const r = await buildAndSendQuote(req.params.id, {
       lines: p.lines, notes: [String(b.notes || "").trim(), p.notes].filter(Boolean).join("\n"),
-      kind, supplierId: isId(b.sid) ? b.sid : null, sellerNameOverride: String(b.sellerName || "").trim(), send: b.send === "1",
-      markupPct: Number(b.markup) || 0, plain: b.plain === "1", caption: String(b.caption || "").trim(), payButton: b.send === "1" && b.pay === "1"
+      kind, supplierId: isId(b.sid) ? b.sid : null, sellerNameOverride: String(b.sellerName || "").trim(), send: b.send === "1" && !preview,
+      markupPct: Number(b.markup) || 0, plain: b.plain === "1", caption: String(b.caption || "").trim(),
+      payButton: preview ? b.pay === "1" : (b.send === "1" && b.pay === "1"), draft: preview
     });
+    if (preview) return `Preview ready - ${money(r.quote.total)}. Check the PDF below, then tap 📤 Send this to the customer.${p.errors.length ? ` Skipped ${p.errors.length} unreadable line(s).` : ""}`;
     return b.send === "1"
       ? `Quotation ${r.quote.number} (${money(r.quote.total)}${r.quote.markupPct ? `, incl. ${r.quote.markupPct}% markup` : ""}) ${r.delivered ? "sent to the customer" : "queued - customer is outside the 24h window (nudge sent)"}${r.quote.payRef ? " with a 💳 Pay button" : b.pay === "1" ? " (no Pay button - customer number isn't a Zimbabwe EcoCash line)" : ""}.${p.errors.length ? ` Skipped ${p.errors.length} unreadable line(s).` : ""}`
       : `PDF ${r.quote.number} created (${money(r.quote.total)}) - not sent.`;
@@ -443,9 +498,15 @@ function useReply(t,sid){var el=document.getElementById("qlines");el.value=(el.v
   act("message", async req => {
     const t = String(req.body.text || "").trim();
     if (!t) throw new Error("Type a message.");
-    const r = await messageCustomer(req.params.id, t);
-    return r.delivered ? "Sent to the customer." : "Queued - customer is outside the 24h window (nudge sent).";
+    const amt = String(req.body.payAmount || "").trim();
+    const r = await messageCustomer(req.params.id, t, { payAmount: amt || null, payFor: String(req.body.payFor || "").trim() });
+    return (r.delivered ? "Sent to the customer" : "Queued - customer is outside the 24h window (nudge sent)") + (amt ? " with a 💳 Pay button." : ".");
   });
+  act("send-draft", async req => {
+    const r = await sendDraftQuote(req.params.id, { payButton: req.body.pay === "1", caption: String(req.body.caption || "") });
+    return `Quotation ${r.quote.number} (${money(r.quote.total)}) ${r.delivered ? "sent to the customer" : "queued - customer is outside the 24h window (nudge sent)"}${r.quote.payRef ? " with a 💳 Pay button" : req.body.pay === "1" ? " (no Pay button - customer number isn't a Zimbabwe EcoCash line)" : ""}.`;
+  });
+  act("discard-draft", async req => { await discardDraftQuote(req.params.id); return "Preview discarded."; });
   act("seller-message", async req => {
     if (!isId(req.body.sid)) throw new Error("Bad seller");
     await messageSeller(req.params.id, req.body.sid, String(req.body.text || "").trim());
