@@ -175,6 +175,20 @@ async function tryAssuredMedia({ from, mediaId, filename, mime, caption }) {
   }
 }
 
+// 💬 ZimQuote Inbox (services/zqConcierge.js): a photo / document nobody else was
+// waiting for is saved to the admin inbox (instead of being ignored) and the
+// admin is alerted. Returns true when saved.
+async function tryInboxMedia({ from, mediaId, filename, mime, caption }) {
+  try {
+    const z = await import("../services/zqConcierge.js");
+    const { buffer, mime: realMime } = await downloadMetaMediaBytes(mediaId);
+    return await z.inboxMedia({ from, buffer, mime: mime || realMime || "", filename, caption });
+  } catch (err) {
+    console.error("[ZQ INBOX MEDIA]", err.message);
+    return false;
+  }
+}
+
 // Brand-new number whose FIRST message is a photo / document nobody is waiting
 // for → welcome + main menu (instead of silence). Existing users: unchanged.
 async function _zqWelcomeIfNew(from) {
@@ -411,7 +425,8 @@ console.log("Full msg:", JSON.stringify(msg, null, 2));
         console.error("[RIDER KYC CHECK ERROR]", err.message);
       }
 
-      // ── Unknown image context - ignore silently (new numbers get the menu) ──
+      // ── Unknown image context → 💬 Inbox (new numbers also get the menu) ──
+      await tryInboxMedia({ from, mediaId, filename: `photo.${_ext}`, mime, caption });
       await _zqWelcomeIfNew(from);
       return;
     }
@@ -438,16 +453,18 @@ if (msg.type === "document") {
   // ZimQuote Assured: document for an open booking (quote, list, plan…)
   if (mediaId && await tryAssuredMedia({ from, mediaId, filename: msg.document?.filename || "document", mime: mimeType, caption: (msg.document?.caption || "").trim() })) return;
 
-  // Only handle PDFs - everything else ignored silently (new numbers get the menu)
+  // Only PDFs can be school brochures - anything else → 💬 Inbox (new numbers also get the menu)
   if (mimeType !== "application/pdf") {
+    if (mediaId) await tryInboxMedia({ from, mediaId, filename: msg.document?.filename || "document", mime: mimeType, caption: (msg.document?.caption || "").trim() });
     await _zqWelcomeIfNew(from);
     return;
   }
 
   const biz = await getBizForPhone(from);
 
-  // Only accept when school admin is in brochure-upload state
+  // Only accept when school admin is in brochure-upload state - other PDFs → 💬 Inbox
   if (!biz || biz.sessionState !== "school_admin_awaiting_brochure") {
+    if (mediaId) await tryInboxMedia({ from, mediaId, filename: msg.document?.filename || "document.pdf", mime: mimeType, caption: (msg.document?.caption || "").trim() });
     await _zqWelcomeIfNew(from);
     return;
   }

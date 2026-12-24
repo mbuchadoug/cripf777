@@ -17,6 +17,8 @@
 // Storage: zq_inbox (messages) and zq_inbox_threads (one row per phone).
 // ─────────────────────────────────────────────────────────────────────────────
 import mongoose from "mongoose";
+import path from "path";
+import fs from "fs";
 import { sendText, sendButtons, sendList } from "./metaSender.js";
 
 export const CONCIERGE_VERSION = "v2026-12-24";
@@ -84,14 +86,14 @@ export async function inboxAdd(phone, { dir = "in", kind = "chat", text = "", by
 
 function alertAdmins(phone, kind, text) {
   const p = normPhone(phone);
-  const label = kind === "question" ? "Question" : kind === "need" ? "Request (not sent yet)" : "Message";
+  const label = kind === "question" ? "Question" : kind === "need" ? "Request (not sent yet)" : kind === "media" ? "Photo / file" : "Message";
   import("./adminActivity.js").then(m => m.adminActivity({
     type: "quote", kind: `zq_inbox_${kind}`, phone: p,
     title: `💬 ${label} from ${p}`,
     detail: `"${cut(String(text).replace(/\s+/g, " "), 200)}" · reply: /zq-admin/inbox/${p}`,
     subject: `inbox|${p}|${cut(text, 40)}`,
     link: `/zq-admin/inbox/${p}`,
-    skipWhatsApp: kind === "need"
+    skipWhatsApp: true   // the WhatsApp alert comes from services/zqRequestAlerts.js (template fallback, never dropped)
   })).catch(() => {});
 }
 
@@ -246,8 +248,23 @@ const SEARCH_TAPS = /^(find_supplier|sup_search_all|sup_search_next_page|sup_sea
 export async function conciergeAction({ from, action }) {
   try {
     const a = String(action || "").trim().toLowerCase();
-    if (!a || /\s/.test(a)) return false;
+    if (!a) return false;
     const p = normPhone(from);
+
+    // 💳 Inbox payment requests (zqp_*), a typed EcoCash number, or "pay"
+    if (a.startsWith("zqp_")) return await payAction(from, a);
+    if (/^[+\d][\d\s-]{8,16}$/.test(a) || a === "pay" || a === "cancel") {
+      const td0 = await tempDataOf(p);
+      if (td0.zqPayNum?.ref && Date.now() - new Date(td0.zqPayNum.at).getTime() < 15 * 60 * 1000) {
+        if (a === "cancel") { await setTemp(p, {}, { zqPayNum: 1 }); await sendText(from, "Payment cancelled. Type *menu* for the main menu."); return true; }
+        if (a !== "pay") return await payWithNumber(from, td0.zqPayNum.ref, a);
+      }
+      if (a === "pay") {
+        const pr = await col("zq_payreq").find({ phone: p, status: { $in: ["pending", "sent"] }, at: { $gte: new Date(Date.now() - 7 * 86400000) } }).sort({ at: -1 }).limit(1).toArray().catch(() => []);
+        if (pr[0]) return await payAction(from, `zqp_pay_${pr[0].ref.toLowerCase()}`);
+      }
+    }
+    if (/\s/.test(a)) return false;
 
     if (a === "zqc_home") { await sendNeedChooser(from); return true; }
 
@@ -324,4 +341,237 @@ export async function closeChat(phone) {
   const p = normPhone(phone);
   await setTemp(p, {}, { zqChat: 1, zqAsk: 1, zqChatAckAt: 1 });
   await col("zq_inbox_threads").updateOne({ _id: p }, { $set: { unread: 0, closedAt: new Date() } }).catch(() => {});
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PHASE 2 - photos / files in the inbox, files from the web, pay buttons
+// ═════════════════════════════════════════════════════════════════════════════
+export const INBOX_DIR = process.env.ZQ_INBOX_DIR || path.join(process.cwd(), "private", "inbox");
+const MAX_FILE = 16 * 1024 * 1024;
+const extOf = (mime = "", name = "") => {
+  const m = String(mime).toLowerCase();
+  if (m.includes("jpeg") || m.includes("jpg")) return "jpg";
+  if (m.includes("png")) return "png";
+  if (m.includes("webp")) return "webp";
+  if (m.includes("pdf")) return "pdf";
+  const e = String(name).split(".").pop();
+  return /^[a-z0-9]{2,5}$/i.test(e) && e !== name ? e.toLowerCase() : "bin";
+};
+
+/** Save a file in the private inbox folder. Returns { file, mime, name, size, image }. Name has no extension (nginx). */
+export function saveInboxFile(phone, buffer, mime = "", name = "") {
+  if (!buffer?.length) throw new Error("Empty file");
+  if (buffer.length > MAX_FILE) throw new Error("File is larger than 16 MB");
+  fs.mkdirSync(INBOX_DIR, { recursive: true });
+  const file = `ib_${normPhone(phone)}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  fs.writeFileSync(path.join(INBOX_DIR, file), buffer);
+  const ext = extOf(mime, name);
+  return { file, mime: mime || "application/octet-stream", name: cut(name || `file.${ext}`, 120), size: buffer.length, image: /^image\//.test(mime) };
+}
+export function inboxFilePath(file) {
+  if (!/^ib_\d{6,15}_\d{10,14}_[a-z0-9]{2,6}$/.test(String(file || ""))) return null;
+  const p = path.join(INBOX_DIR, file);
+  return fs.existsSync(p) ? p : null;
+}
+
+/**
+ * A photo / document nobody else was waiting for (called from routes/meta_webhook.js).
+ * Saved to the inbox + admin alert. Brand-new numbers get no reply here (the
+ * webhook shows them the welcome menu). Returns true when saved.
+ */
+export async function inboxMedia({ from, buffer, mime = "", filename = "", caption = "" } = {}) {
+  const p = normPhone(from);
+  try {
+    const media = saveInboxFile(p, buffer, mime, filename);
+    await inboxAdd(p, { dir: "in", kind: "media", text: caption || (media.image ? "📷 Photo" : `📎 ${media.name}`), media });
+    alertAdmins(p, "media", caption || media.name);
+    const US = await userSession();
+    if (!(await US.exists({ phone: p }))) return true;
+    const td = await tempDataOf(p);
+    const chatOpen = td.zqChat?.until && new Date(td.zqChat.until).getTime() > Date.now();
+    if (chatOpen && td.zqChatAckAt && Date.now() - new Date(td.zqChatAckAt).getTime() < CHAT_ACK_MS) return true;
+    await setTemp(p, { zqChatAckAt: new Date() });
+    if (chatOpen) { await sendText(from, `✅ ${media.image ? "Photo" : "File"} sent to ZimQuote - we'll reply here.`); return true; }
+    await sendButtons(from, {
+      text: `✅ *Got your ${media.image ? "photo" : "file"}* - it's with our team.\n\nTell us what you need (item, quantity, area) and we'll get you prices. Or wait - we'll reply here.`,
+      buttons: [B("sup_request_sellers", "📝 Request a Quote"), B("zqa_home", "⚡ Book a Service"), B("main_menu_back", "🏠 Main Menu")]
+    });
+    return true;
+  } catch (e) {
+    console.error("[ZQ INBOX] media:", e.message);
+    return false;
+  }
+}
+
+/** Admin sends a photo / PDF from the web (inside the 24 h window only). */
+export async function adminSendFile(phone, { buffer, mime, filename, caption = "", by = "admin" }) {
+  const p = normPhone(phone);
+  const A = await import("./assuredDesk.js");
+  if (!(await A.inWindow(p))) throw new Error("Files can only be sent within 24 h of their last message. Send a text reply first - when they answer, send the file.");
+  const media = saveInboxFile(p, buffer, mime, filename);
+  const id = await A.metaUpload(buffer, media.mime, media.name);
+  if (!id) throw new Error("WhatsApp did not accept the file upload.");
+  await A.sendMediaId(p, { image: media.image, id, caption, filename: media.name });
+  await inboxAdd(p, { dir: "out", kind: "file", text: caption || (media.image ? "📷 Photo" : `📎 ${media.name}`), by, media });
+  await setTemp(p, { zqChat: { until: new Date(Date.now() + 24 * 3600 * 1000), by } }, { zqChatAckAt: 1 });
+  return media;
+}
+
+// ── 💳 Payment requests (EcoCash / OneMoney via Paynow) ─────────────────────
+const money = n => `$${Number(n || 0).toFixed(2)}`;
+const localNo = p => { const d = normPhone(p); return d.startsWith("263") ? "0" + d.slice(3) : d; };
+const ecoNo = t => { const l = localNo(t).replace(/\s+/g, ""); return /^07[178]\d{7}$/.test(l) ? l : null; };
+const netOf = n => (n.startsWith("071") ? "onemoney" : "ecocash");
+const netName = n => (n.startsWith("071") ? "OneMoney" : "EcoCash");
+
+export async function createPayRequest(phone, { amount, desc = "", by = "admin" }) {
+  const amt = Math.round(Number(String(amount || "").replace(/[^0-9.]/g, "")) * 100) / 100;
+  if (!(amt >= 0.5 && amt <= 5000)) throw new Error("Enter an amount between $0.50 and $5,000.");
+  const ref = `ZQP-${Math.random().toString(36).slice(2, 6).toUpperCase()}${Date.now().toString(36).slice(-3).toUpperCase()}`;
+  const doc = { ref, phone: normPhone(phone), amount: amt, desc: cut(desc, 200), status: "sent", by, at: new Date(), tries: [] };
+  await col("zq_payreq").insertOne(doc);
+  return doc;
+}
+const payBlock = pr => `💳 *Payment* · ${pr.ref}${pr.desc ? `\n${pr.desc}` : ""}\n*Amount: ${money(pr.amount)}*\n\nTap *Pay with EcoCash* - you'll get a PIN prompt on your phone.`;
+const payButtons = pr => [B(`zqp_pay_${pr.ref.toLowerCase()}`, "💳 Pay with EcoCash"), B("zqc_ask", "💬 Reply"), B("main_menu_back", "🏠 Main Menu")];
+
+async function _findPay(ref) {
+  return col("zq_payreq").findOne({ ref: String(ref || "").toUpperCase() });
+}
+
+async function payAction(from, a) {
+  const m = a.match(/^zqp_(pay|same|other|chk)_([a-z0-9-]+)$/);
+  if (!m) return false;
+  const [, verb, rawRef] = m;
+  const pr = await _findPay(rawRef);
+  const p = normPhone(from);
+  if (!pr || pr.phone !== p) { await sendText(from, "That payment link has expired. Type *menu* for the main menu."); return true; }
+  if (pr.status === "paid") { await sendText(from, `✅ Already paid - ${money(pr.amount)} · ${pr.ref}. Thank you!`); return true; }
+  if (pr.status === "cancelled") { await sendText(from, "That payment was cancelled by ZimQuote. Reply here if you have a question."); return true; }
+  if (verb === "chk") {
+    const r = await checkPayRequest(pr.ref);
+    if (r === "paid") return true;   // receipt already sent
+    await sendButtons(from, {
+      text: r === "failed" ? "❌ The payment didn't go through. No money was taken." : "⏳ We haven't received it yet. If you entered your PIN, check again in a minute.",
+      buttons: [B(`zqp_chk_${pr.ref.toLowerCase()}`, "🔄 Check Payment"), B(`zqp_pay_${pr.ref.toLowerCase()}`, "🔁 Try Again")]
+    });
+    return true;
+  }
+  if (verb === "same") return payWithNumber(from, pr.ref, localNo(from));
+  if (verb === "other") {
+    await setTemp(p, { zqPayNum: { ref: pr.ref, at: new Date() } });
+    await sendText(from, `📱 Type the EcoCash (077 / 078) or OneMoney (071) number to pay *${money(pr.amount)}* from, e.g. *0772123456*.\n_Type *cancel* to stop._`);
+    return true;
+  }
+  // verb === "pay"
+  const own = ecoNo(from);
+  if (own) {
+    await sendButtons(from, {
+      text: `💳 *Pay ${money(pr.amount)}*${pr.desc ? ` - ${pr.desc}` : ""}\n\nPay from this number (${own}) or another EcoCash / OneMoney number?`,
+      buttons: [B(`zqp_same_${pr.ref.toLowerCase()}`, `📱 Pay ${own}`), B(`zqp_other_${pr.ref.toLowerCase()}`, "☎️ Other Number")]
+    });
+    return true;
+  }
+  return payAction(from, `zqp_other_${pr.ref.toLowerCase()}`);
+}
+
+async function payWithNumber(from, ref, typed) {
+  const p = normPhone(from);
+  const number = ecoNo(typed);
+  if (!number) { await sendText(from, "❌ That doesn't look like an EcoCash (077 / 078) or OneMoney (071) number. Type it like *0772123456*, or *cancel*."); return true; }
+  const pr = await _findPay(ref);
+  if (!pr || pr.status === "paid") { await setTemp(p, {}, { zqPayNum: 1 }); return payAction(from, `zqp_pay_${String(ref).toLowerCase()}`); }
+  let client = null;
+  try { client = (await import("./paynow.js")).default; } catch (e) { console.error("[ZQ PAY] paynow:", e.message); }
+  if (!client) { await sendText(from, "❌ EcoCash payments aren't available right now. Please try again shortly."); return true; }
+  const tryRef = `${pr.ref}-${(pr.tries || []).length + 1}`;
+  const email = process.env.PAYNOW_MERCHANT_EMAIL || process.env.ZQ_PAYNOW_EMAIL || "bmusasa99@gmail.com";
+  let resp = null, err = "";
+  try {
+    const pay = client.createPayment(tryRef, email);
+    pay.add(cut(`ZimQuote ${pr.ref}${pr.desc ? " " + pr.desc : ""}`, 60), pr.amount);
+    resp = await client.sendMobile(pay, number, netOf(number));
+  } catch (e) { err = e?.message || String(e); console.error("[ZQ PAY] sendMobile", err); }
+  if (!resp?.success || !resp.pollUrl) {
+    await setTemp(p, { zqPayNum: { ref: pr.ref, at: new Date() } });
+    await sendText(from, `❌ We couldn't send the ${netName(number)} prompt to ${number}.\n_${cut(resp?.error || err || "No response from the payment service", 160)}_\n\nType another number to try again, or *cancel*.`);
+    return true;
+  }
+  await col("zq_payreq").updateOne({ ref: pr.ref }, { $set: { status: "pending", number, pollUrl: resp.pollUrl, lastTryAt: new Date() }, $push: { tries: { ref: tryRef, number, pollUrl: resp.pollUrl, at: new Date() } } });
+  await setTemp(p, {}, { zqPayNum: 1 });
+  _pollPay(pr.ref, from);
+  await sendButtons(from, {
+    text: `📲 *Check your phone (${number})*\n\nEnter your ${netName(number)} PIN to pay *${money(pr.amount)}* to ZimQuote.`,
+    buttons: [B(`zqp_chk_${pr.ref.toLowerCase()}`, "🔄 Check Payment"), B(`zqp_pay_${pr.ref.toLowerCase()}`, "🔁 Try Again")]
+  });
+  return true;
+}
+
+/** Poll Paynow once. "paid" | "pending" | "failed" | "none". Paid → receipt to customer + inbox note (idempotent). */
+export async function checkPayRequest(ref) {
+  const pr = await _findPay(ref);
+  if (!pr) return "none";
+  if (pr.status === "paid") return "paid";
+  if (!pr.pollUrl) return "none";
+  try {
+    const client = (await import("./paynow.js")).default;
+    const st = await client.pollTransaction(pr.pollUrl);
+    const s = String(st?.status || "").toLowerCase();
+    if (s === "paid" || s === "awaiting delivery" || s === "delivered") { await markPayRequestPaid(pr.ref, "ecocash"); return "paid"; }
+    if (["cancelled", "failed", "disputed"].includes(s)) {
+      await col("zq_payreq").updateOne({ ref: pr.ref, status: "pending" }, { $set: { status: "failed" } });
+      return "failed";
+    }
+  } catch (e) { console.warn("[ZQ PAY] poll:", e.message); }
+  return "pending";
+}
+
+export async function markPayRequestPaid(ref, method = "ecocash", by = "") {
+  const r = await col("zq_payreq").updateOne({ ref: String(ref).toUpperCase(), status: { $ne: "paid" } }, { $set: { status: "paid", paidAt: new Date(), method, paidBy: by } });
+  if (!r || (r.modifiedCount ?? r.nModified ?? 1) < 1) return false;
+  const pr = await _findPay(ref);
+  await inboxAdd(pr.phone, { dir: "out", kind: "payment", text: `✅ Paid ${money(pr.amount)} · ${pr.ref}${method !== "ecocash" ? ` (${method})` : ""}`, by: by || "system" });
+  try {
+    const { notifyAny } = await import("./assuredDesk.js");
+    await notifyAny(pr.phone, {
+      text: `✅ *Payment received - thank you!*\n\n${money(pr.amount)} · ${pr.ref}${pr.desc ? `\n${pr.desc}` : ""}\n\nWe'll keep you updated here.`,
+      buttons: [B("zqc_ask", "💬 Reply"), B("main_menu_back", "🏠 Main Menu")],
+      ref: pr.ref, line: `Payment received ${money(pr.amount)}. Thank you!`
+    });
+  } catch (_) {}
+  return true;
+}
+
+const _polling = new Set();
+function _pollPay(ref, from) {
+  if (_polling.has(ref)) return;
+  _polling.add(ref);
+  let n = 0;
+  const iv = setInterval(async () => {
+    n++;
+    let r = "pending";
+    try { r = await checkPayRequest(ref); } catch (_) {}
+    if (r === "pending" && n < 18) return;
+    clearInterval(iv); _polling.delete(ref);
+    if (r === "failed") await sendButtons(from, { text: "❌ The payment didn't go through. No money was taken.", buttons: [B(`zqp_pay_${ref.toLowerCase()}`, "🔁 Try Again"), B("zqc_ask", "💬 Reply")] }).catch(() => {});
+    else if (r === "pending") await sendButtons(from, { text: "⏳ We haven't seen the payment yet. If you entered your PIN, tap *Check Payment* in a minute.", buttons: [B(`zqp_chk_${ref.toLowerCase()}`, "🔄 Check Payment"), B(`zqp_pay_${ref.toLowerCase()}`, "🔁 Try Again")] }).catch(() => {});
+  }, 10000);
+  if (iv.unref) iv.unref();
+}
+
+/** Text reply + optional pay request in ONE message (used by the inbox reply form). */
+export async function adminReplyWithPay(phone, text, { amount, payFor = "", by = "admin", buttons = "chat" } = {}) {
+  const hasAmt = String(amount ?? "").trim() !== "";   // filled in → must be a valid amount (createPayRequest checks it)
+  if (!hasAmt) return { how: await adminReply(phone, text, { by, buttons }) };
+  const p = normPhone(phone);
+  const pr = await createPayRequest(p, { amount, desc: payFor, by });
+  const body = [String(text || "").trim(), payBlock(pr)].filter(Boolean).join("\n\n");
+  const { notifyAny } = await import("./assuredDesk.js");
+  const how = await notifyAny(p, {
+    text: `💬 *ZimQuote*\n\n${body}`, buttons: payButtons(pr),
+    ref: pr.ref, line: cut(`${String(text || "").trim()} Amount ${money(pr.amount)}${pr.desc ? " for " + pr.desc : ""}. Reply PAY to pay with EcoCash.`.replace(/\s+/g, " "), 900)
+  });
+  await inboxAdd(p, { dir: "out", kind: "reply", text: `${String(text || "").trim()}${text ? "\n" : ""}💳 Pay request ${pr.ref}: ${money(pr.amount)}${pr.desc ? " - " + pr.desc : ""}`, by });
+  await setTemp(p, { zqChat: { until: new Date(Date.now() + 24 * 3600 * 1000), by } }, { zqChatAckAt: 1 });
+  return { how, pay: pr };
 }
