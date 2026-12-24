@@ -177,6 +177,7 @@ import {
 // ── Education hub + new parent search verticals (tutors, colleges) ───────────
 import { startEducationHub, handleEducationHubAction } from "./educationHub.js";
 import { startTutorSearch, handleTutorSearchAction, handleTutorFreeTextSearch, showTutorProfile, handleTutorEnquiryState } from "./tutorSearch.js";
+import { searchOff as _zqSearchOff } from "./zqConcierge.js";   // requests, not seller search (ZQ_SELLER_SEARCH=on restores)
 import { startInstitutionSearch, handleInstitutionSearchAction, handleInstitutionFreeTextSearch } from "./institutionSearch.js";
 
 import {
@@ -2725,7 +2726,7 @@ async function sendBuyerRequestResponseToBuyer({ request, supplier, response }) 
         `🏪 ${supplierName}\n` +
         `This provider is not available for your request right now.`,
       buttons: [
-        { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+        { id: "find_supplier", title: "🛍️ Need Something?" },
         { id: "sup_request_sellers", title: "📝 Request Again" }
       ]
     });
@@ -3757,6 +3758,13 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
     // Owns zqa_* taps, "Request a Biker", typed answers while a booking is
     // open, admin price / assign replies, and "PAY" for a priced booking.
     // Returns false for everything else.
+    // ── REQUESTS, NOT SEARCH (services/zqConcierge.js) - zqc_* taps. While
+    // seller search is off: old search taps → "What do you need?", and booking a
+    // rider from a rider's link → Book a Service (admin handles). Else false.
+    try {
+      const { conciergeAction } = await import("./zqConcierge.js");
+      if (await conciergeAction({ from, action })) return;
+    } catch (err) { console.error("[ZQ CONCIERGE INTERCEPT]", err.message); }
     // ── TRUCK OWNERS (services/truckOwners.js) - 🚚 List My Truck sign-up,
     // photos / ID, $10 / $100 activation, "my truck". trk_* taps + its own steps.
     // Customers booking a truck go through Book a Service below (kind "truck").
@@ -5657,6 +5665,7 @@ try {
             if (resetBizBrowseState(biz)) await saveBizSafe(biz);
             const _mp = parseShortcodeSearch(`find ${_miText}`) || { product: _miText, city: null };
             console.log(`[MARKET OVER EDU] "${_miText}" → marketplace search (was in ${_bizEdu ? _bizSt : "edu search"})`);
+            if (_zqSearchOff()) { try { const { conciergeText } = await import("./zqConcierge.js"); if (await conciergeText({ from, phone, text: text, biz, saveBiz: saveBizSafe, source: "edu-override" })) return; } catch (_zqcErr) { console.error("[ZQ CONCIERGE edu-override]", _zqcErr.message); } }
             return runAutoCitySearch({
               from, biz, saveBiz: biz ? saveBizSafe : null,
               product: String(_mp.product || _miText).toLowerCase().trim(),
@@ -6946,7 +6955,7 @@ if (_introRequest.status === "closed") {
               `💵 *Quote:* ${text.trim()}\n\n` +
               `Contact the seller directly to confirm your order.`,
             buttons: [
-              { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
+              { id: "find_supplier",       title: "🛍️ Need Something?" },
               { id: "sup_request_sellers", title: "📝 Request a Quote" }
             ]
           });
@@ -7595,7 +7604,7 @@ await UserSession.findOneAndUpdate(
       text: "✅ Request cancelled.",
       buttons: [
         { id: "sup_request_sellers", title: "📝 Request a Quote" },
-        { id: "find_supplier",       title: "🔍 Find, Buy & Hire" }
+        { id: "find_supplier",       title: "🛍️ Need Something?" }
       ]
     });
   }
@@ -7955,7 +7964,7 @@ if (al === "my requests" || al === "buyer_my_requests") {
           text: "✅ Request cancelled.",
           buttons: [
             { id: "sup_request_sellers", title: "📝 Request a Quote" },
-            { id: "find_supplier",       title: "🔍 Find, Buy & Hire" }
+            { id: "find_supplier",       title: "🛍️ Need Something?" }
           ]
         });
       }
@@ -8494,6 +8503,7 @@ if (
   // FIX: ZQ: deep links must never be treated as product search queries
   !/^ZQ:/i.test(text.trim())
 ) {
+  if (_zqSearchOff()) { try { const { conciergeText } = await import("./zqConcierge.js"); if (await conciergeText({ from, phone, text: text, biz, saveBiz: saveBizSafe, source: "search-mode" })) return; } catch (_zqcErr) { console.error("[ZQ CONCIERGE search-mode]", _zqcErr.message); } }
   const productQuery = text.trim();
   if (!productQuery || productQuery.length < 1) {
     return sendButtons(from, {
@@ -9162,6 +9172,7 @@ if (
   !a.startsWith("zqg_")
 ) {
   console.log(`[HIT-NOBIZ-SHORTCODE] text="${text}"`);
+  if (_zqSearchOff()) { try { const { conciergeText } = await import("./zqConcierge.js"); if (await conciergeText({ from, phone, text: text, biz, saveBiz: saveBizSafe, source: "nobiz" })) return; } catch (_zqcErr) { console.error("[ZQ CONCIERGE nobiz]", _zqcErr.message); } }
   const { parseShortcodeSearch } = await import("./supplierSearch.js");
   const shortcode = parseShortcodeSearch(text);
 
@@ -10302,7 +10313,7 @@ await sendText(from, "❌ Order cancelled.");
 return sendButtons(from, {
   text: "What would you like to do next?",
   buttons: [
-    { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+    { id: "find_supplier", title: "🛍️ Need Something?" },
     { id: "my_orders", title: "📋 My Orders" },
     
   ]
@@ -10388,7 +10399,7 @@ ${pricedCount === finalItems.length ? "All items were auto-priced. Supplier can 
     return sendButtons(from, {
       text: "What would you like to do next?",
       buttons: [
-        { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+        { id: "find_supplier", title: "🛍️ Need Something?" },
         { id: "my_orders", title: "📋 My Orders" },
         
       ]
@@ -10461,7 +10472,7 @@ if (!supplierId) {
 return sendButtons(from, {
   text: "What would you like to do next?",
   buttons: [
-    { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+    { id: "find_supplier", title: "🛍️ Need Something?" },
     { id: "register_supplier", title: "📦 Become a Supplier" },
     
   ]
@@ -10585,7 +10596,7 @@ ${pricedCount === finalItems.length
 return sendButtons(from, {
   text: "What would you like to do next?",
   buttons: [
-    { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+    { id: "find_supplier", title: "🛍️ Need Something?" },
     { id: "register_supplier", title: "📦 Become a Supplier" },
     
   ]
@@ -11844,6 +11855,7 @@ if (a.startsWith("vdoc_prev_") || a.startsWith("vdoc_next_")) {
     biz.sessionData  = {};
     await saveBizSafe(biz);
 
+    if (_zqSearchOff()) { try { const { conciergeText } = await import("./zqConcierge.js"); if (await conciergeText({ from, phone, text: _pst, biz, saveBiz: saveBizSafe, source: "inv-search" })) return; } catch (_zqcErr) { console.error("[ZQ CONCIERGE inv-search]", _zqcErr.message); } }
     const shortcode = parseShortcodeSearch(_pst);
     if (!shortcode?.product) return sendMainMenu(from);
 
@@ -13457,6 +13469,7 @@ if (
 ) {
 
   console.log(`[HIT-BIZ-SHORTCODE] text="${text}" sessionState="${biz?.sessionState}"`);
+  if (_zqSearchOff()) { try { const { conciergeText } = await import("./zqConcierge.js"); if (await conciergeText({ from, phone, text: text, biz, saveBiz: saveBizSafe, source: "biz" })) return; } catch (_zqcErr) { console.error("[ZQ CONCIERGE biz]", _zqcErr.message); } }
   const shortcode = parseShortcodeSearch(text);
   console.log(`[TRACE-A] biz shortcode handler: text="${text}" sessionState="${biz?.sessionState}" shortcode=${JSON.stringify(shortcode)}`);
   if (shortcode) {
@@ -13801,6 +13814,7 @@ if (!isMetaAction && biz && biz.sessionState && !escapeWords.includes(al) && !se
 if (biz.sessionState === "supplier_search_city" && !isMetaAction && !schoolAdminStates.includes(biz.sessionState) && !/^ZQ:/i.test(text.trim()) && !text.trim().toLowerCase().startsWith("zqg_")) {
 
   console.log(`[HIT-SUPPLIER-SEARCH-CITY] text="${text}" sessionState="${biz.sessionState}"`);
+  if (_zqSearchOff()) { try { const { conciergeText } = await import("./zqConcierge.js"); if (await conciergeText({ from, phone, text: text, biz, saveBiz: saveBizSafe, source: "search-city" })) return; } catch (_zqcErr) { console.error("[ZQ CONCIERGE search-city]", _zqcErr.message); } }
 
   // ── Greeting while in city-picker → reset and show main menu ─────────────
   if (GREETING_WORDS.has(text.trim().toLowerCase())) {
@@ -14014,6 +14028,7 @@ if (biz.sessionState === "supplier_search_city" && !isMetaAction && !schoolAdmin
         // Do nothing here - fall through to the state handlers below
      } else {
         // Ghost biz user typed something unrecognised - try as a search first
+        if (_zqSearchOff()) { try { const { conciergeText } = await import("./zqConcierge.js"); if (await conciergeText({ from, phone, text: text, biz, saveBiz: saveBizSafe, source: "ghost-biz" })) return; } catch (_zqcErr) { console.error("[ZQ CONCIERGE ghost-biz]", _zqcErr.message); } }
         const shortcode = parseShortcodeSearch(text);
  
         if (shortcode) {
@@ -14118,7 +14133,7 @@ if (biz.sessionState === "supplier_search_city" && !isMetaAction && !schoolAdmin
         return sendButtons(from, {
           text: `🔍 *Looking for something?*\n\nTry:\n_find cement_\n_find plumber harare_\n_find teacher_\n_find car hire -_\n\nOr type *menu* to see all options.`,
           buttons: [
-            { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+            { id: "find_supplier", title: "🛍️ Need Something?" },
             { id: "register_supplier", title: "📦 List My Business" }
           ]
         });
@@ -14140,7 +14155,7 @@ if (biz.sessionState === "supplier_search_city" && !isMetaAction && !schoolAdmin
 return sendButtons(from, {
   text: "What would you like to do next?",
   buttons: [
-    { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+    { id: "find_supplier", title: "🛍️ Need Something?" },
     { id: "my_orders", title: "📋 My Orders" },
     
   ]
@@ -16353,7 +16368,7 @@ if (a === "my_orders" || a.startsWith("my_orders_page_")) {
       return sendButtons(from, {
         text: "📋 *My Orders*\n\nYou haven't placed any orders yet.",
         buttons: [
-          { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+          { id: "find_supplier", title: "🛍️ Need Something?" },
           { id: "suppliers_home", title: "🛒 Marketplace" }
         ]
       });
@@ -19689,7 +19704,7 @@ if (
     return sendButtons(from, {
       text: "What would you like to do next?",
       buttons: [
-        { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+        { id: "find_supplier", title: "🛍️ Need Something?" },
         { id: "my_orders",     title: "📋 My Orders" }
       ]
     });
@@ -20999,7 +21014,7 @@ ${pricedCount === finalItems.length ? "All items were auto-priced. Supplier can 
     return sendButtons(from, {
       text: "What would you like to do next?",
       buttons: [
-        { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+        { id: "find_supplier", title: "🛍️ Need Something?" },
         { id: "my_orders", title: "📋 My Orders" }
       ]
     });
@@ -21085,7 +21100,7 @@ Supplier will confirm your booking shortly. 🎉`);
   return sendButtons(from, {
     text: "What would you like to do next?",
     buttons: [
-      { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+      { id: "find_supplier", title: "🛍️ Need Something?" },
       { id: "my_orders", title: "📋 My Orders" }
     ]
   });
@@ -21434,7 +21449,7 @@ if (!isMetaAction && text && text.trim().length > 1) {
         `_Type *0* for main menu · *00* to cancel_`,
       buttons: [
         { id: "sup_request_mode_bulk", title: "📋 Bulk List" },
-        { id: "find_supplier",         title: "🔍 Find, Buy & Hire" }
+        { id: "find_supplier",         title: "🛍️ Need Something?" }
       ]
     });
   }
@@ -21486,7 +21501,7 @@ if (a === "sup_request_sellers") {
       `_Type *0* for main menu · *00* to cancel_`,
     buttons: [
       { id: "sup_request_mode_bulk", title: "📋 Bulk List" },
-      { id: "find_supplier",         title: "🔍 Find, Buy & Hire" }
+      { id: "find_supplier",         title: "🛍️ Need Something?" }
     ]
   });
 }
@@ -21968,7 +21983,7 @@ if (a.startsWith("buyer_view_all_quotes_")) {
       text: "❌ Request not found or has expired.",
       buttons: [
         { id: "sup_request_sellers", title: "📝 Request a Quote" },
-        { id: "find_supplier",       title: "🔍 Find, Buy & Hire" }
+        { id: "find_supplier",       title: "🛍️ Need Something?" }
       ]
     });
   }
@@ -21986,7 +22001,7 @@ if (a.startsWith("buyer_view_all_quotes_")) {
         `${_bvqRequest.status === "open" ? "🟢 Sellers have been notified. Check back soon." : "🔴 This request is closed with no quotes."}`,
       buttons: [
         { id: "sup_request_sellers", title: "📝 Request a Quote" },
-        { id: "find_supplier",       title: "🔍 Find, Buy & Hire" }
+        { id: "find_supplier",       title: "🛍️ Need Something?" }
       ]
     });
   }
@@ -21999,7 +22014,7 @@ if (a.startsWith("buyer_view_all_quotes_")) {
     text: "What would you like to do next?",
     buttons: [
       { id: "sup_request_sellers", title: "📝 Request a Quote" },
-      { id: "find_supplier",       title: "🔍 Find, Buy & Hire" }
+      { id: "find_supplier",       title: "🛍️ Need Something?" }
     ]
   });
 }
@@ -22017,7 +22032,7 @@ if (a === "buyer_my_requests") {
         `Use Request Sellers to ask multiple sellers to quote your exact item.`,
       buttons: [
         { id: "sup_request_sellers", title: "📝 Request a Quote" },
-        { id: "find_supplier",       title: "🔍 Find, Buy & Hire" }
+        { id: "find_supplier",       title: "🛍️ Need Something?" }
       ]
     });
   }
@@ -22037,7 +22052,7 @@ if (a === "buyer_my_requests") {
   });
  
   _bmrRows.push({ id: "sup_request_sellers", title: "📝 Request a Quote" });
-  _bmrRows.push({ id: "find_supplier",       title: "🔍 Find, Buy & Hire" });
+  _bmrRows.push({ id: "find_supplier",       title: "🛍️ Need Something?" });
  
   return sendList(
     from,
@@ -22297,6 +22312,7 @@ if (biz) {
 
   // ── Buyer: free-text product search ──────────────────────────────────────
 if (biz?.sessionState === "supplier_search_product" && !isMetaAction) {
+  if (_zqSearchOff()) { try { const { conciergeText } = await import("./zqConcierge.js"); if (await conciergeText({ from, phone, text: text, biz, saveBiz: saveBizSafe, source: "search-product" })) return; } catch (_zqcErr) { console.error("[ZQ CONCIERGE search-product]", _zqcErr.message); } }
   const rawQuery = text.trim();
   const productQuery = rawQuery.replace(/^find\s+/i, "").trim();
 
@@ -22481,7 +22497,7 @@ ${pricedCount === finalItems.length ? "All items were auto-priced. Supplier can 
     return sendButtons(from, {
       text: "What would you like to do next?",
       buttons: [
-        { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+        { id: "find_supplier", title: "🛍️ Need Something?" },
         { id: "my_orders", title: "📋 My Orders" },
         { id: ACTIONS.MAIN_MENU, title: "🏠 Main Menu" }
       ]
@@ -22636,7 +22652,7 @@ ${pricedCount === finalItems.length
 return sendButtons(from, {
   text: "What would you like to do next?",
   buttons: [
-    { id: "find_supplier", title: "🔍 Find, Buy & Hire" },
+    { id: "find_supplier", title: "🛍️ Need Something?" },
     { id: "my_orders", title: "📋 My Orders" },
     { id: ACTIONS.MAIN_MENU, title: "🏠 Main Menu" }
   ]

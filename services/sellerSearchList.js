@@ -51,7 +51,7 @@ import { expandSearchTerms, scoreSupplierMatch } from "./supplierSearch.js";
 // Bump this whenever the module changes. PM2 prints it at boot, and every
 // blocked-pick log includes it - so a stale file on the server is spotted in
 // one glance instead of re-debugging a bug that was already fixed.
-const SELLER_PICK_VERSION = "v4-snapshot+backtolist";
+const SELLER_PICK_VERSION = "v5-requests-only-guard";
 console.log(`[SELLER PICK] module loaded: ${SELLER_PICK_VERSION}`);
 
 // tempData keys whose ACTIVE flows legitimately consume bare numbers.
@@ -298,8 +298,20 @@ export async function sendNumberedSellerResults({
   searchTerm = "",
   locationLabel = "",
   titleLabel = "",
-  keepOrder = false        // true = suppliers are already ranked (category browse)
+  keepOrder = false,       // true = suppliers are already ranked (category browse)
+  allowWhenOff = false     // true = show the list even while seller search is off
 }) {
+  // Requests, not search (services/zqConcierge.js): while seller search is off,
+  // any path that still reaches here gets the request / question flow instead.
+  if (!allowWhenOff) {
+    try {
+      const { searchOff, conciergeText } = await import("./zqConcierge.js");
+      if (searchOff()) {
+        const _t = String(searchTerm || titleLabel || "").trim() || "find";
+        if (await conciergeText({ from, phone: phone || from, text: _t, source: "results" })) return true;
+      }
+    } catch (e) { console.warn("[SELLER PICK] concierge:", e.message); }
+  }
   let entries = [];
   if (Array.isArray(offers) && offers.length) {
     entries = _entriesFromOffers(offers);

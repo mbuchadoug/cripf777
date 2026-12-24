@@ -67,6 +67,7 @@ import { registerReviewsAdminRoutes } from "./reviewsAdmin.js";
 import { registerSchoolApplicationsAdminRoutes } from "./schoolApplicationsAdmin.js";
 import { registerAssuredAdminRoutes } from "./assuredAdmin.js";
 import { registerTruckAdminRoutes } from "./truckAdmin.js";
+import { registerZqInboxAdminRoutes } from "./zqInboxAdmin.js";   // 💬 Inbox (questions + replies)
 import {
   TUTOR_SUBJECTS, TUTOR_LEVELS, TUTOR_MODES, SCHOOL_CITIES, SCHOOL_ANNUAL_PRICE
 } from "../services/schoolPlans.js";
@@ -4624,6 +4625,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
   const nav = [
     { href: "/zq-admin",                 label: "📊 Dashboard",          active: isDashboard },
     { href: "/zq-admin/quote-desk",      label: "📝 Quote Desk",         active: isQuoteDesk },
+    { href: "/zq-admin/inbox",           label: "💬 Inbox",              active: t === "Inbox" || t.startsWith("Inbox:") },
     { href: "/zq-admin/jobs",            label: "✅ Jobs Desk",          active: t === "Jobs Desk" || t === "New Job" || t === "Partner Payouts" || t.startsWith("Job:") },
     { href: "/zq-admin/trucks",          label: "🚚 Trucks",             active: t === "Trucks" || t.startsWith("Truck:") },
     // ── Suppliers ─────────────────────────────────────────────────────────────
@@ -7547,9 +7549,12 @@ router.get("/search-logs/contact/:phone", requireSupplierAdmin, async (req, res)
       <div class="panel">
         <div class="panel-head">
           <h3>📱 Contact Search Flow: ${esc(phone)}</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <a class="btn btn-blue btn-sm" href="/zq-admin/inbox/${esc(phone)}">💬 Reply in Inbox</a>
           <a class="btn btn-green btn-sm" href="https://wa.me/${esc(phone)}" target="_blank">
             Open WhatsApp
           </a>
+          </div>
         </div>
 
         ${logs.map(l => `
@@ -17572,5 +17577,7 @@ registerSchoolApplicationsAdminRoutes(router, { requireSupplierAdmin, layout, es
 registerAssuredAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 // ── Truck / van owners (routes/truckAdmin.js) ────────────────────────────────
 registerTruckAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
+registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
+console.log("[SUPPLIER ADMIN] loaded: 💬 Inbox + requests-only (v2026-12-24)");
 
 export default router;

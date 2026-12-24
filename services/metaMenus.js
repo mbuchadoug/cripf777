@@ -6,6 +6,13 @@ import { PACKAGES } from "./packages.js";
 import { canAccessSection } from "./roleGuard.js";
 import UserRole from "../models/userRole.js";
 import { normalizePhone } from "./phone.js";
+import { searchOff as _zqSearchOff } from "./zqConcierge.js";
+
+// Seller search is off by default (ZQ_SELLER_SEARCH=on brings it back): menus offer
+// requests (quote / booking) + "Ask ZimQuote" instead of "Find, Buy & Hire".
+const _findOrAsk = () => _zqSearchOff()
+  ? { id: "zqc_ask",       title: "💬 Ask ZimQuote",     description: "Questions? Chat to our team" }
+  : { id: "find_supplier", title: "🔍 Find, Buy & Hire" };
 
 function isSupplierRegistrationComplete(supplier) {
   if (!supplier) return false;
@@ -254,12 +261,12 @@ export async function sendMainMenu(to) {
     return sendList(to, MENU_MSG + (supplier.trialActive ? "\n\n🔒 Your customers' numbers are hidden - tap *Activate Plan* to see them." : ""), [
       ...(supplier.trialActive ? [{ id: `stl_pkg_${supplier._id}`, title: "🔓 Activate Plan", description: "$10/month or $80/year · see your customers" }] : []),
       { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Truck · Plumber · Electrician · Groceries" },
-      { id: "sup_request_sellers", title: "📝 Request a Quote" },
-      { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
+      { id: "sup_request_sellers", title: "📝 Request a Quote", description: "Any product or service - we get you prices" },
       { id: "grc_home",            title: "🛒 Buy Groceries" },
       { id: "find_school",         title: "🎓 Schools & Tutors" },
       { id: "my_orders",           title: "📋 My Orders" },
-      { id: "my_supplier_account", title: "🏪 My Store" }
+      { id: "my_supplier_account", title: "🏪 My Store" },
+      _findOrAsk()
     ]);
   }
 
@@ -268,13 +275,13 @@ export async function sendMainMenu(to) {
     return sendList(to, MENU_MSG + "\n\n⚠️ Your listing is currently inactive - activate it to appear in search and receive customer enquiries.", [
       ...(hasStaffRole && isRealBiz ? [{ id: "biz_tools_menu", title: "📊 Business Tools" }] : []),
       { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Truck · Plumber · Electrician · Groceries" },
-      { id: "sup_request_sellers", title: "📝 Request a Quote" },
-      { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
+      { id: "sup_request_sellers", title: "📝 Request a Quote", description: "Any product or service - we get you prices" },
       { id: "grc_home",            title: "🛒 Buy Groceries" },
       { id: "find_school",         title: "🎓 Schools & Tutors" },
       { id: "my_orders",           title: "📋 My Orders" },
       { id: "my_supplier_account", title: "🏪 My Store" },
-      { id: "sup_upgrade_plan",    title: "💳 Activate Listing" }
+      { id: "sup_upgrade_plan",    title: "💳 Activate Listing" },
+      _findOrAsk()
     ]);
   }
 
@@ -288,13 +295,13 @@ export async function sendMainMenu(to) {
   //    → show List My Business so they can complete/start registration ────────
   // ── Case 5: Brand new user - no biz, no supplier, no role ─────────────────
   return sendList(to, MENU_MSG, [
-    { id: "register_supplier",   title: "🏪 List My Business" },
     { id: "zqa_home",            title: "⚡ Book a Service",  description: "Biker · Truck · Plumber · Electrician · Groceries" },
-    { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
+    { id: "sup_request_sellers", title: "📝 Request a Quote", description: "Any product or service - we get you prices" },
     { id: "grc_home",            title: "🛒 Buy Groceries" },
-    { id: "sup_request_sellers", title: "📝 Request a Quote" },
     { id: "find_school",         title: "🎓 Schools & Tutors" },
-    { id: "my_orders",           title: "📋 My Orders" }
+    { id: "my_orders",           title: "📋 My Orders" },
+    { id: "register_supplier",   title: "🏪 List My Business", description: "Shops, trades, services, bikers & trucks" },
+    _findOrAsk()
   ]);
 }
 
@@ -429,9 +436,9 @@ export async function sendBusinessHomeMenu(to, biz, { isOwner = false } = {}) {
 ============================================================================= */
 export async function sendMarketplaceMenu(to, biz, { isOwner = false } = {}) {
   const items = [
-    { id: "sup_request_sellers", title: "📝 Request a Quote" },
-    { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
+    { id: "sup_request_sellers", title: "📝 Request a Quote", description: "Any product or service - we get you prices" },
     { id: "zqa_home", title: "⚡ Book a Service", description: "Biker · Truck · Plumber · Electrician · Groceries" },
+    _findOrAsk(),
     { id: "grc_home",            title: "🛒 Groceries", description: "Hampers & cart · Harare delivery · EcoCash or card" },
     { id: "my_orders",           title: "📋 My Orders" },
     { id: "find_school",         title: "🎓 Schools & Tutors" },
@@ -1064,7 +1071,7 @@ if (supplier?.active) {
 return sendList(to, `🛒 *ZimQuote Marketplace*${searchTip}`, [
 
   { id: "sup_request_sellers", title: "📝 Request a Quote" },
-    { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
+    _findOrAsk(),
   { id: "buyer_my_requests",   title: "📋 My Quote Requests" },
   { id: "my_orders",           title: "🛒 My Orders" },
   { id: "my_supplier_account", title: "🏪 My Store" },
@@ -1083,7 +1090,7 @@ if (supplier && !supplier.active) {
 
       : `🏪 *ZimQuote Marketplace*${searchTip}\n\n⚠️ Your registration is incomplete.\nFinish setup to activate your listing.`,
     [
-      { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },      { id: "my_supplier_account", title: "🏪 My Supplier Account" },
+      { id: "sup_request_sellers", title: "📝 Request a Quote" },      { id: "my_supplier_account", title: "🏪 My Supplier Account" },
       complete
         ? { id: "sup_upgrade_plan",  title: "💳 Activate Listing" }
         : { id: "register_supplier", title: "⏳ Finish Registration" },
@@ -1094,9 +1101,9 @@ if (supplier && !supplier.active) {
 }
 
 return sendList(to, `🛒 *ZimQuote Marketplace*${searchTip}`, [
-  { id: "find_supplier",     title: "🔍 Find, Buy & Hire" },
   { id: "sup_request_sellers", title: "📝 Request a Quote" },
   { id: "buyer_my_requests", title: "📋 My Quote Requests" },
+  _findOrAsk(),
   { id: "register_supplier", title: "🏪 List My Business" },
   { id: "my_orders",         title: "📋 My Orders" },
   { id: hasRealBiz ? ACTIONS.MAIN_MENU : "onboard_business", title: hasRealBiz ? "🏠 Main Menu" : "🧾 Run My Business" }
@@ -1203,7 +1210,7 @@ export async function sendSchoolAccountMenu(to, schoolDoc) {
   // No school profile - send back to registration
   return sendList(to, "👋 *Welcome to ZimQuote!*\nZimbabwe's marketplace for products & services.", [
     { id: "register_supplier", title: "🏪 List My Business" },
-    { id: "find_supplier",     title: "🔍 Find, Buy & Hire" },
+    { id: "sup_request_sellers", title: "📝 Request a Quote" },
     { id: "find_school",       title: "🎓 Schools & Tutors" },
     { id: "my_orders",         title: "📋 My Orders" },
   ]);
@@ -1286,7 +1293,7 @@ if (!school.active) {
 export async function sendSchoolMarketplaceMenu(to) {
   return sendList(to, "🛍️ *Buy Supplies & More*\nSource uniforms, stationery, books, furniture and services from ZimQuote sellers.", [
     { id: "sup_request_sellers", title: "📝 Request a Quote" },
-    { id: "find_supplier",       title: "🔍 Find, Buy & Hire" },
+    { id: "zqa_home",            title: "⚡ Book a Service" },
     { id: "find_school",         title: "🎓 Schools & Tutors" },
     { id: "school_account",      title: "⬅ Back to School" }
   ]);
