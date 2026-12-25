@@ -1,0 +1,343 @@
+// services/zqLeadAlerts.js
+// ═════════════════════════════════════════════════════════════════════════════
+// ONE SET OF "VIEW ENQUIRY" ALERTS FOR SCHOOLS AND SELLERS
+//
+// Two wording-neutral Utility templates (one quick-reply button each) serve
+// schools AND sellers, so only two templates ever need Meta approval:
+//
+//   zq_enquiry_alert   New enquiry for {{1}} · From {{2}} · Message {{3}} · Ref {{4}}   [View Enquiry]
+//   zq_view_alert      Someone viewed {{1}} · Visitor {{2}} · Via {{3}} · Time {{4}}   [See Visitor]
+//
+// The button payload decides what happens - the template text never changes:
+//   schools  → sapp_open_<leadId>      (services/schoolApplicationLeads.js)
+//   sellers  → zqe_open_<enquiryId>    (this file - full enquiry, or masked + Activate)
+//              stl_pkg_<sellerId>      (services/sellerTrial.js activation, $10/mo · $80/yr)
+//
+// The rule everywhere:
+//   message  OPEN or HIDDEN       - the admin chooses per send
+//   number   FULL to paid / activated accounts,
+//            MASKED (077 XXX XX18) to trial and inactive ones until they pay.
+//            "Free sample" sends one enquiry fully open, even to a trial account.
+//   View Enquiry on a locked account → the same Activate card and prices as today
+//   (schools $100 / year · sellers $10 / month or $80 / year, EcoCash / OneMoney).
+//
+// Template status is read from Meta (cached 10 min). A template that is known
+// to be missing / pending / rejected is skipped, so the old approved templates
+// keep delivering until the new ones are approved. Admin → 📨 Alert Templates
+// shows the status and submits any missing template to Meta in one click.
+// ═════════════════════════════════════════════════════════════════════════════
+import axios from "axios";
+import mongoose from "mongoose";
+
+const V = "v24.0";
+const PNID  = () => process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID || process.env.PHONE_NUMBER_ID;
+const TOKEN = () => process.env.META_ACCESS_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN;
+const oneLine = s => String(s ?? "").replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
+const cut = (s, n) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const isId = s => /^[a-f0-9]{24}$/i.test(String(s || ""));
+const errText = e => e?.response?.data?.error?.error_user_msg || e?.response?.data?.error?.message || e?.message || String(e);
+
+export function intl(p) {
+  let d = String(p || "").replace(/\D+/g, "");
+  if (d.startsWith("0") && d.length === 10) d = "263" + d.slice(1);
+  if (d.length === 9 && /^7/.test(d)) d = "263" + d;
+  return d;
+}
+export function localNo(p) { const d = intl(p); return d.startsWith("263") && d.length === 12 ? `0${d.slice(3, 6)} ${d.slice(6, 9)} ${d.slice(9)}` : (d ? "+" + d : ""); }
+/** 263771472618 → "077 XXX XX18" (no * - WhatsApp would turn *** into bold). */
+export function maskNo(p) {
+  const d = intl(p);
+  if (d.startsWith("263") && d.length === 12) return `0${d.slice(3, 5)} XXX XX${d.slice(-2)}`;
+  return d.length > 5 ? `${d.slice(0, 3)} XXX XX${d.slice(-2)}` : "XXX";
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Templates this platform relies on (bodies match what was submitted to Meta)
+// ═════════════════════════════════════════════════════════════════════════════
+export const ALERT_TEMPLATES = {
+  zq_enquiry_alert: {
+    isNew: true, use: "Schools + sellers · every enquiry (open or hidden message)",
+    body: "New enquiry for {{1}} on ZimQuote.\nFrom: {{2}}\nMessage: {{3}}\nReference: {{4}}\nTap View Enquiry below to open it and reply. This is an automated alert from ZimQuote.",
+    button: "View Enquiry",
+    example: ["Firm Foundation Christian Academy", "077 XXX XX18", "Do the fees include transport?", "ENQ-FC0A9"]
+  },
+  zq_view_alert: {
+    isNew: true, use: "Sellers (and schools later) · profile views with a masked visitor",
+    body: "Someone viewed {{1}} on ZimQuote.\nVisitor: {{2}}\nVia: {{3}}\nTime: {{4}}\nTap See Visitor below for their details. This is an automated activity alert from ZimQuote.",
+    button: "See Visitor",
+    example: ["Tino Plumbing", "077 XXX XX18", "Facebook", "25 Dec, 17:52"]
+  },
+  school_enquiry_waiting: {
+    use: "Schools · enquiry waiting (older, school-only)",
+    body: "New parent enquiry received on ZimQuote.\nSchool: {{1}}\nAbout: {{2}}\nReference: {{3}}\nReceived: {{4}}\nTap View Enquiry below to read it. This is an automated alert from ZimQuote.",
+    button: "View Enquiry",
+    example: ["Flint Hill Junior School", "Place enquiry", "ENQ-7K2Q4", "22 Dec 2026, 12:30"]
+  },
+  school_new_application: {
+    use: "Schools · new online application",
+    body: "New student application received on ZimQuote.\nSchool: {{1}}\nGrade applied for: {{2}}\nReference: {{3}}\nReceived: {{4}}\nTap View Application below to open it. This is an automated alert from ZimQuote.",
+    button: "View Application",
+    example: ["Hillcrest College", "Form 1 · 2027 intake", "APP-7K2Q4", "21 Dec 2026, 22:30"]
+  },
+  school_view_activate: {
+    use: "Schools · trial profile view with Activate",
+    body: "A parent viewed your school profile on ZimQuote.\nSchool: {{1}}\nParent number: {{2}}\nTime: {{3}}\nTap the button below to see the parent's full details. This is an automated activity alert from ZimQuote.",
+    button: "Activate & View",
+    example: ["Flint Hill Junior School", "077 XXX XX67", "22 Dec, 12:40"]
+  },
+  // Already live - listed so you can see their status; not submitted from here.
+  school_new_enquiry:              { existing: true, use: "Schools · fallback enquiry alert (no button)" },
+  school_profile_view:             { existing: true, use: "Schools · fallback profile view (no button)" },
+  supplier_new_request_v2:         { existing: true, use: "Sellers · requests; also the trial teaser fallback (2 buttons)" },
+  supplier_link_opened:            { existing: true, use: "Sellers · profile view fallback (no button)" },
+  supplier_link_opened_with_phone: { existing: true, use: "Sellers · profile view with number (paid)" }
+};
+
+// ── WABA id (same lookup as the Broadcast page) ──────────────────────────────
+let _waba = null;
+export async function wabaId() {
+  const env = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || process.env.META_WABA_ID || process.env.WABA_ID;
+  if (env) return env;
+  if (_waba) return _waba;
+  const t = TOKEN();
+  if (!t) return null;
+  try {
+    const r = await axios.get(`https://graph.facebook.com/${V}/debug_token`, { params: { input_token: t, access_token: t }, timeout: 10000 });
+    const sc = r.data?.data?.granular_scopes || [];
+    const hit = sc.find(x => x.scope === "whatsapp_business_management" && (x.target_ids || []).length) || sc.find(x => (x.target_ids || []).length);
+    if (hit?.target_ids?.[0]) _waba = String(hit.target_ids[0]);
+  } catch (_) {}
+  return _waba;
+}
+
+// ── status cache ─────────────────────────────────────────────────────────────
+let _st = { at: 0, map: null, error: "" };
+export async function templateStatuses(force = false) {
+  if (!force && _st.map && Date.now() - _st.at < 10 * 60000) return _st;
+  if (!force && !_st.map && _st.error && Date.now() - _st.at < 2 * 60000) return _st;
+  const id = await wabaId();
+  if (!id || !TOKEN()) { _st = { at: Date.now(), map: null, error: "WABA id or token not configured" }; return _st; }
+  try {
+    const map = {};
+    let url = `https://graph.facebook.com/${V}/${id}/message_templates`;
+    let params = { limit: 200, fields: "name,status,language,category,rejected_reason" };
+    for (let page = 0; page < 6 && url; page++) {
+      const r = await axios.get(url, { params, headers: { Authorization: `Bearer ${TOKEN()}` }, timeout: 15000 });
+      for (const t of r.data?.data || []) {
+        const prev = map[t.name];
+        // Keep the best language row (an APPROVED "en" wins)
+        if (!prev || (t.status === "APPROVED" && prev.status !== "APPROVED")) map[t.name] = { status: t.status, language: t.language, category: t.category, reason: t.rejected_reason || "" };
+      }
+      url = r.data?.paging?.next || null; params = undefined;
+    }
+    _st = { at: Date.now(), map, error: "" };
+  } catch (e) {
+    _st = { at: Date.now(), map: _st.map, error: errText(e) };
+  }
+  return _st;
+}
+export function clearStatusCache() { _st = { at: 0, map: null, error: "" }; }
+/** true = approved · false = known missing / pending / rejected · null = can't tell (try it). */
+export async function isApproved(name) {
+  const s = await templateStatuses();
+  if (!s.map) return null;
+  const t = s.map[name];
+  return t ? t.status === "APPROVED" : false;
+}
+export async function usable(name) { return (await isApproved(name)) !== false; }
+
+// ── send ─────────────────────────────────────────────────────────────────────
+export async function sendTemplate(to, name, vars = [], payloads = []) {
+  const components = [];
+  if (vars.length) components.push({ type: "body", parameters: vars.map(v => ({ type: "text", text: cut(oneLine(v) || "-", 900) })) });
+  payloads.forEach((p, i) => components.push({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: String(p) }] }));
+  await axios.post(`https://graph.facebook.com/${V}/${PNID()}/messages`,
+    { messaging_product: "whatsapp", to: intl(to), type: "template", template: { name, language: { code: "en" }, components } },
+    { headers: { Authorization: `Bearer ${TOKEN()}`, "Content-Type": "application/json" }, timeout: 15000 });
+  return true;
+}
+/** Try templates in order, skipping ones known not to be approved. → { ok, name, error } */
+export async function sendFirst(to, attempts = []) {
+  let error = "";
+  for (const a of attempts) {
+    if (!a?.name) continue;
+    if (!(await usable(a.name))) { error += ` | ${a.name}: not approved`; continue; }
+    try { await sendTemplate(to, a.name, a.vars || [], a.payloads || []); return { ok: true, name: a.name, error: "" }; }
+    catch (e) { error += ` | ${a.name}: ${errText(e)}`; }
+  }
+  return { ok: false, name: "", error: error.replace(/^ \| /, "") };
+}
+
+// ── submit to Meta ───────────────────────────────────────────────────────────
+export async function submitTemplate(name) {
+  const t = ALERT_TEMPLATES[name];
+  if (!t || !t.body) throw new Error("This template can't be submitted from here.");
+  const id = await wabaId();
+  if (!id) throw new Error("Could not find your WhatsApp Business Account id. Set WHATSAPP_BUSINESS_ACCOUNT_ID in .env and restart.");
+  const components = [
+    { type: "BODY", text: t.body, example: { body_text: [t.example] } },
+    { type: "BUTTONS", buttons: [{ type: "QUICK_REPLY", text: t.button }] }
+  ];
+  try {
+    const r = await axios.post(`https://graph.facebook.com/${V}/${id}/message_templates`,
+      { name, language: "en", category: "UTILITY", components },
+      { headers: { Authorization: `Bearer ${TOKEN()}`, "Content-Type": "application/json" }, timeout: 20000 });
+    clearStatusCache();
+    return r.data?.status || "PENDING";
+  } catch (e) { throw new Error(errText(e)); }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// SELLERS - enquiries sent from Admin → Profile Activity
+// ═════════════════════════════════════════════════════════════════════════════
+const col = n => mongoose.connection.collection(n);
+async function SP() { return (await import("../models/supplierProfile.js")).default; }
+async function _sender() { return import("./metaSender.js"); }
+async function _inWindow(phone) {
+  try {
+    const PC = (await import("../models/phoneContact.js")).default;
+    const c = await PC.findOne({ phone: intl(phone) }, { updatedAt: 1 }).lean();
+    return !!c?.updatedAt && Date.now() - new Date(c.updatedAt).getTime() < 23 * 3600 * 1000;
+  } catch (_) { return false; }
+}
+async function _plans() {
+  try { return (await import("./sellerTrial.js")).SELLER_PLANS; }
+  catch (_) { return { monthly: { price: 10 }, annual: { price: 80 } }; }
+}
+const money = n => `$${Number(n || 0).toFixed(0)}`;
+
+/** Paid = can see customers. Trial / inactive / suspended = locked. */
+export function sellerPaid(sp) {
+  return !!sp && sp.trialActive !== true && sp.suspended !== true && sp.subscriptionStatus === "active";
+}
+export function enquiryRef(id) { return `ENQ-${String(id).slice(-5).toUpperCase()}`; }
+
+function _sellerCard(sp, e, locked) {
+  const who = e.visitorPhone ? (locked ? maskNo(e.visitorPhone) : localNo(e.visitorPhone)) : "A customer";
+  const msg = String(e.fullNote || e.note || "").trim();
+  return `💬 *New customer enquiry*\n\n` +
+    `🏪 ${sp.businessName || "Your business"}\n` +
+    `📞 ${who}\n` +
+    `🔖 Ref: ${e.ref}\n\n` +
+    (e.messageOpen && msg ? `💬 "${cut(msg, 700)}"\n\n` : "") +
+    `Tap *View Enquiry* to ${locked ? "open it" : (e.messageOpen ? "reply" : "read it and reply")}.`;
+}
+
+/**
+ * Send one Profile Activity enquiry to a seller (all their alert numbers).
+ * `e` is the saved ManualEnquiry record (with _id, ref, note/fullNote, visitorPhone, messageOpen, numberMode).
+ * → { ok, locked, channels[] }
+ */
+export async function sendSellerEnquiry(sp, e, phones = []) {
+  const locked = !sellerPaid(sp) && e.numberMode !== "full";
+  const msg = oneLine(e.fullNote || e.note || "");
+  const who = e.visitorPhone ? (locked ? maskNo(e.visitorPhone) : localNo(e.visitorPhone)) : "A customer";
+  const msgVar = e.messageOpen && msg ? cut(msg, 600) : (locked ? "Hidden - tap View Enquiry to read it" : "Tap View Enquiry to read it");
+  const payload = `zqe_open_${e._id}`;
+  const targets = [...new Set((phones.length ? phones : [sp.phone, ...(sp.notificationContacts || [])]).map(intl).filter(Boolean))];
+
+  // Keep the full lead for replay after paying (sellerTrial.activateSellerPaid replays trialHeld)
+  if (locked) {
+    const text = `💬 *Customer enquiry* · ${e.ref}\n\n📞 ${e.visitorPhone ? localNo(e.visitorPhone) : "No number given"}${e.visitorPhone ? `\nhttps://wa.me/${intl(e.visitorPhone)}` : ""}\n\n💬 ${msg || "-"}`;
+    (await SP()).updateOne({ _id: sp._id }, { $push: { trialHeld: { $each: [{
+      at: new Date(), kind: "enquiry", ref: e.ref, buyer: intl(e.visitorPhone), text: text.slice(0, 3500), buttons: []
+    }], $slice: -40 } } }).catch(() => {});
+  }
+
+  const channels = [];
+  let ok = false;
+  const { sendButtons } = await _sender();
+  for (const to of targets) {
+    let done = false;
+    if (await _inWindow(to)) {
+      try { await sendButtons(to, { text: _sellerCard(sp, e, locked), buttons: [{ id: payload, title: "💬 View Enquiry" }, { id: "main_menu_back", title: "🏠 Main Menu" }] }); done = true; channels.push("card"); }
+      catch (_) {}
+    }
+    if (!done) {
+      const r = await sendFirst(to, [
+        { name: "zq_enquiry_alert", vars: [sp.businessName || "your business", who, msgVar, e.ref], payloads: [payload] },
+        // Approved 2-button fallback (same one the seller trial teaser uses): buttons open the enquiry / later
+        { name: process.env.ZQ_SELLER_TEASER_TEMPLATE || "supplier_new_request_v2",
+          vars: [locked ? `🔒 Customer enquiry - ${e.messageOpen && msg ? cut(msg, 200) : "details hidden"}` : `Customer enquiry - ${e.messageOpen && msg ? cut(msg, 200) : "tap to read"}`,
+                 who === "A customer" ? "ZimQuote customer" : `Customer ${who}`,
+                 locked ? "Activate to see the number and reply" : "Reply on WhatsApp", e.ref],
+          payloads: [payload, "main_menu_back"] }
+      ]);
+      if (r.ok) { done = true; channels.push(r.name); }
+      else console.warn(`[ZQ LEAD] seller enquiry ${e.ref} → ${to}: ${r.error}`);
+    }
+    if (done) ok = true;
+  }
+  return { ok, locked, channels };
+}
+
+/** Seller tapped View Enquiry (zqe_open_<id>). */
+export async function openSellerEnquiry(from, id) {
+  const { sendButtons, sendText } = await _sender();
+  if (!isId(id)) { await sendText(from, "That enquiry link is not valid. Type *menu* to continue."); return true; }
+  const e = await col("manualenquiries").findOne({ _id: { $in: [new mongoose.Types.ObjectId(id), id] } });
+  if (!e) { await sendText(from, "This enquiry is no longer available. Type *menu* to continue."); return true; }
+  const Supplier = await SP();
+  const sp = e.supplierId ? await Supplier.findById(e.supplierId).lean() : await Supplier.findOne({ phone: e.supplierPhone }).lean();
+  const me = intl(from);
+  const mine = sp && [sp.phone, ...(sp.notificationContacts || [])].map(intl).includes(me);
+  if (!mine) { await sendText(from, "This enquiry belongs to another business."); return true; }
+  const locked = !sellerPaid(sp) && e.numberMode !== "full";
+  const msg = String(e.fullNote || e.note || "").trim();
+  col("manualenquiries").updateOne({ _id: e._id }, { $inc: { openCount: 1 }, $set: { lastOpenedAt: new Date(), ...(locked ? { lockedHits: (e.lockedHits || 0) + 1 } : {}) } }).catch(() => {});
+  import("./adminActivity.js").then(m => m.adminActivity({
+    type: "view", kind: locked ? "seller_enquiry_locked" : "seller_enquiry_open", phone: me,
+    title: `${locked ? "🔒" : "💬"} ${sp.businessName} opened enquiry ${e.ref}`,
+    detail: locked ? "Locked - shown the Activate card" : "Opened in full",
+    subject: `zqe:${e._id}`, link: `/zq-admin/suppliers/${sp._id}`
+  })).catch(() => {});
+
+  if (!locked) {
+    await sendButtons(from, {
+      text: `💬 *Customer enquiry* · ${e.ref}\n\n🏪 ${sp.businessName}\n` +
+        (e.visitorPhone ? `📞 ${localNo(e.visitorPhone)}\n👉 Chat now: https://wa.me/${intl(e.visitorPhone)}\n` : `📞 No number was left - reply here and ZimQuote will pass it on.\n`) +
+        `\n💬 ${msg || "(no message)"}\n\n_Reply fast - customers choose quick responders._`,
+      buttons: [{ id: "my_supplier_account", title: "🏪 My Store" }, { id: "main_menu_back", title: "🏠 Main Menu" }]
+    });
+    return true;
+  }
+  const P = await _plans();
+  const words = msg ? msg.split(/\s+/).filter(Boolean).length : 0;
+  await sendButtons(from, {
+    text: `🔒 *Customer enquiry* · ${e.ref}\n\n🏪 ${sp.businessName}\n` +
+      (e.visitorPhone ? `📞 ${maskNo(e.visitorPhone)}\n` : "") +
+      (e.messageOpen && msg ? `💬 ${cut(msg, 600)}\n` : (words ? `💬 ${words} words - hidden\n` : "")) +
+      `\n🔓 Activate your ZimQuote plan to see this customer's number and reply - *${money(P.monthly.price)} / month* or *${money(P.annual.price)} / year* with EcoCash or OneMoney. Everything waiting opens straight away.`,
+    buttons: [{ id: `stl_pkg_${sp._id}`, title: "🔓 Activate & View" }, { id: "main_menu_back", title: "🏠 Main Menu" }]
+  });
+  return true;
+}
+
+/** Seller profile view (not paid): masked visitor + See Visitor → Activate. → { ok, channel } | null when not used */
+export async function sendSellerViewLocked(sp, { visitorPhone = "", via = "ZimQuote link", phones = [] } = {}) {
+  if (sellerPaid(sp)) return null;
+  if (!(await usable("zq_view_alert"))) return null;          // not approved yet → caller keeps the old alert
+  if (visitorPhone) {
+    (await SP()).updateOne({ _id: sp._id }, { $push: { trialHeld: { $each: [{ at: new Date(), kind: "view", ref: via, buyer: intl(visitorPhone), text: "", buttons: [] }], $slice: -40 } } }).catch(() => {});
+  }
+  const ts = new Date().toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Harare" });
+  const targets = [...new Set((phones.length ? phones : [sp.phone, ...(sp.notificationContacts || [])]).map(intl).filter(Boolean))];
+  let ok = false;
+  for (const to of targets) {
+    const r = await sendFirst(to, [{ name: "zq_view_alert", vars: [sp.businessName || "your business", visitorPhone ? maskNo(visitorPhone) : "A visitor", via, ts], payloads: [`stl_pkg_${sp._id}`] }]);
+    if (r.ok) ok = true;
+  }
+  return { ok, channel: ok ? "zq_view_alert" : "" };
+}
+
+/** Early chatbot hook (called from zqConcierge.conciergeAction). */
+export async function leadAction(from, action) {
+  const a = typeof action === "string" ? action.trim().toLowerCase() : "";
+  const m = a.match(/^zqe_open_([a-f0-9]{24})$/);
+  if (!m) return false;
+  try { return await openSellerEnquiry(from, m[1]); }
+  catch (e) { console.error("[ZQ LEAD] open:", e.message); return false; }
+}
+
+export default { ALERT_TEMPLATES, templateStatuses, isApproved, usable, sendTemplate, sendFirst, submitTemplate,
+  sendSellerEnquiry, openSellerEnquiry, sendSellerViewLocked, leadAction, sellerPaid, maskNo, localNo, enquiryRef };

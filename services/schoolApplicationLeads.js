@@ -71,18 +71,18 @@ function _variants(raw = "") {
 }
 const _isId = s => /^[a-f0-9]{24}$/i.test(String(s || ""));
 
-/** "Tatenda Moyo" → "T****** M***" */
+/** "Tatenda Moyo" → "T•••••• M•••" (no * - WhatsApp turns *…* into bold) */
 export function maskName(name = "") {
   const words = String(name || "").trim().split(/\s+/).filter(Boolean);
   if (!words.length) return "-";
-  return words.map(w => w[0].toUpperCase() + "*".repeat(Math.min(6, Math.max(2, w.length - 1)))).join(" ");
+  return words.map(w => w[0].toUpperCase() + "•".repeat(Math.min(6, Math.max(2, w.length - 1)))).join(" ");
 }
-/** "263771234567" → "077 *** **67" */
+/** "263771234567" → "077 XXX XX67" */
 export function maskPhone(raw = "") {
   const d = normZw(raw);
   if (!d) return "-";
-  if (d.startsWith("263") && d.length === 12) return `0${d.slice(3, 5)} *** **${d.slice(-2)}`;
-  return `${d.slice(0, 3)} *** **${d.slice(-2)}`;
+  if (d.startsWith("263") && d.length === 12) return `0${d.slice(3, 5)} XXX XX${d.slice(-2)}`;
+  return `${d.slice(0, 3)} XXX XX${d.slice(-2)}`;
 }
 /** "rudo.moyo@gmail.com" → "r****@gmail.com" */
 export function maskEmail(e = "") {
@@ -94,14 +94,14 @@ export function maskEmail(e = "") {
 /** Mask only phone numbers inside free text. */
 export function maskDigits(s = "") {
   const str = String(s ?? "");
-  if (/\*{2,}|XX/.test(str)) return str;          // already masked
+  if (/\*{2,}|XX|•/.test(str)) return str;        // already masked
   return str.replace(/\+?\d[\d\s-]{7,}\d/g, m => maskPhone(m));
 }
 /** "Rudo Moyo (0771234567)" → "R*** M*** (077 *** **67)" - names and numbers. */
 export function maskFree(s = "") {
   const str = String(s ?? "");
-  if (!str.trim() || /\*{2,}|XX/.test(str)) return str;
-  return maskDigits(str).replace(/[A-Za-z][A-Za-z'.-]*/g, w => w[0].toUpperCase() + "*".repeat(Math.min(6, Math.max(2, w.length - 1))));
+  if (!str.trim() || /\*{2,}|XX|•/.test(str)) return str;
+  return maskDigits(str).replace(/[A-Za-z][A-Za-z'.-]*/g, w => w[0].toUpperCase() + "•".repeat(Math.min(6, Math.max(2, w.length - 1))));
 }
 /** First phone number found in a string ("Rudo (0771234567)" → "263771234567"). */
 export function phoneIn(s = "") {
@@ -523,12 +523,14 @@ export async function createSchoolApplication(data = {}, opts = {}) {
 }
 
 const _msgOpen = lead => _isEnq(lead) && lead?.showMessage === true && !!String(lead.message || "").trim();
+// Parent number on an alert: FULL when this school can open the lead, MASKED while locked (trial / inactive).
+const _alertNo = lead => lead?.parentPhone ? (lead.lockedAtSend === false ? displayZw(lead.parentPhone) : maskPhone(lead.parentPhone)) : "";
 function _newCardText(school, lead) {
   if (_msgOpen(lead)) {
     return `💬 *New parent enquiry*\n\n` +
       `🏫 ${schoolLabel(school, lead)}\n` +
       `📝 ${_aboutLine(lead)}\n` +
-      (lead.parentPhone ? `📞 ${maskPhone(lead.parentPhone)}\n` : "") +
+      (lead.parentPhone ? `📞 ${_alertNo(lead)}\n` : "") +
       `🔖 Ref: ${lead.ref}\n` +
       `📅 ${fmtWhen(lead.createdAt)}\n\n` +
       `💬 "${_cut(lead.message, 700)}"\n\n` +
@@ -565,17 +567,27 @@ async function _notifyLeadToPhone(lead, school, phone) {
     try { await sendButtons(phone, { text: _newCardText(school, lead), buttons: _cardButtons(lead) }); ok = true; channel = "card"; }
     catch (e) { error = _errText(e); }
   }
-  // 2) Template with a View button (delivers any time)
+  // 2a) Shared View Enquiry template (services/zqLeadAlerts.js) - same one sellers use
+  if (!ok && enq) {
+    try {
+      const LA = await import("./zqLeadAlerts.js");
+      const msgVar = _msgOpen(lead) ? _cut(lead.message, 600)
+        : (lead.lockedAtSend === false ? `${_aboutLine(lead)} - tap View Enquiry to read it` : `${_aboutLine(lead)} - hidden, tap View Enquiry to read it`);
+      const r = await LA.sendFirst(phone, [{ name: "zq_enquiry_alert", vars: [label, _alertNo(lead) || "A parent", msgVar, lead.ref], payloads: [`sapp_open_${lead._id}`] }]);
+      if (r.ok) { ok = true; channel = r.name; } else if (r.error) error = r.error;
+    } catch (e) { error = `zq_enquiry_alert: ${_errText(e)}`; }
+  }
+  // 2b) Template with a View button (delivers any time)
   const tpl = enq ? ENQ_TEMPLATE : APP_TEMPLATE;
   if (!ok && tpl) {
-    const about = _msgOpen(lead) ? `${_aboutLine(lead)}: "${_cut(lead.message, 240)}"${lead.parentPhone ? " · " + maskPhone(lead.parentPhone) : ""}` : _aboutLine(lead);
+    const about = _msgOpen(lead) ? `${_aboutLine(lead)}: "${_cut(lead.message, 240)}"${lead.parentPhone ? " · " + _alertNo(lead) : ""}` : _aboutLine(lead);
     try { await _sendTemplate(phone, tpl, [label, about, lead.ref, ts], [`sapp_open_${lead._id}`]); ok = true; channel = "template"; }
     catch (e) { error = `${tpl}: ${_errText(e)}`; }
   }
   // 3) Approved fallback templates - the button card follows on their next message
   if (!ok && enq) {
     try {
-      await _sendTemplate(phone, "school_new_enquiry", [label, lead.parentPhone ? maskPhone(lead.parentPhone) : "A parent",
+      await _sendTemplate(phone, "school_new_enquiry", [label, _alertNo(lead) || "A parent",
         _msgOpen(lead) ? `${_cut(lead.message, 600)} (Ref ${lead.ref} - reply here to answer this parent)` : `${_aboutLine(lead)} waiting - reply here to read it (Ref ${lead.ref})`, ts]);
       ok = true; channel = "enquiry_template"; pending = true;
     } catch (e) { error += ` | school_new_enquiry: ${_errText(e)}`; }

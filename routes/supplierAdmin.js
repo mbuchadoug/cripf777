@@ -68,6 +68,7 @@ import { registerSchoolApplicationsAdminRoutes } from "./schoolApplicationsAdmin
 import { registerAssuredAdminRoutes } from "./assuredAdmin.js";
 import { registerTruckAdminRoutes } from "./truckAdmin.js";
 import { registerZqInboxAdminRoutes } from "./zqInboxAdmin.js";   // 💬 Inbox (questions + replies)
+import { registerZqAlertTemplatesAdminRoutes } from "./zqAlertTemplatesAdmin.js";   // 📨 Alert Templates
 import {
   TUTOR_SUBJECTS, TUTOR_LEVELS, TUTOR_MODES, SCHOOL_CITIES, SCHOOL_ANNUAL_PRICE
 } from "../services/schoolPlans.js";
@@ -4674,6 +4675,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
     { href: "/zq-admin/manual-request",  label: "🙋 Manual Request",    active: t === "Manual Request" },
     { href: "/zq-admin/profile-activity",label: "👁 Profile Activity",   active: t === "Profile Activity" },
     { href: "/zq-admin/school-activity", label: "🏫 School Activity",     active: t === "School Activity" },
+    { href: "/zq-admin/alert-templates", label: "📨 Alert Templates",     active: t === "Alert Templates" },
     { href: "/zq-admin/reports-hub",      label: "📊 Reports Hub",       active: t === "Reports Hub" },
     { href: "/zq-admin/presets",         label: "🗂️ Presets",             active: isPresets },
     { href: "/zq-admin/vip-sellers",      label: "🔒 VIP Sellers",         active: t === "VIP Sellers" },
@@ -16623,7 +16625,16 @@ const _ManualEnquirySchema = new mongoose.Schema({
   viewsAdded:    { type: Number, default: 0 },
   alertSent:     Boolean,
   photos:        { type: [String], default: [] },   // uploaded photo URLs attached to this enquiry
-  createdBy:     String
+  createdBy:     String,
+  // 💬 View Enquiry mode (services/zqLeadAlerts.js)
+  ref:           String,
+  messageOpen:   Boolean,
+  numberMode:    String,    // "auto" | "full"
+  fullNote:      String,
+  locked:        Boolean,
+  openCount:     { type: Number, default: 0 },
+  lockedHits:    { type: Number, default: 0 },
+  lastOpenedAt:  Date
 }, { timestamps: true });
 const ManualEnquiry = mongoose.models.ManualEnquiry || mongoose.model("ManualEnquiry", _ManualEnquirySchema);
 
@@ -16771,10 +16782,23 @@ router.get("/profile-activity", requireSupplierAdmin, async (req, res) => {
       <input id="pvVisitor" placeholder="263773XXXXXXX" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-family:monospace" />
 
       <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:12px">
-        <label style="font-size:13px;display:flex;align-items:center;gap:6px"><input type="radio" name="pvKind" value="view" checked/> 👁 Profile view</label>
-        <label style="font-size:13px;display:flex;align-items:center;gap:6px"><input type="radio" name="pvKind" value="enquiry"/> 📩 Enquiry (note-only)</label>
+        <label style="font-size:13px;display:flex;align-items:center;gap:6px"><input type="radio" name="pvKind" value="view" checked onchange="pvKindChange()"/> 👁 Profile view</label>
+        <label style="font-size:13px;display:flex;align-items:center;gap:6px"><input type="radio" name="pvKind" value="enquiry" onchange="pvKindChange()"/> 📩 Enquiry</label>
       </div>
 
+      <div id="pvEnqWrap" style="display:none;margin-top:12px;padding:12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px">
+        <div style="font-size:12px;font-weight:700;margin-bottom:6px">💬 Message in the alert</div>
+        <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px;margin-bottom:4px"><input type="radio" name="pvMsg" value="open" checked style="margin-top:3px"/> <span>📖 <b>Open</b> - the seller reads the customer's message in the alert</span></label>
+        <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px"><input type="radio" name="pvMsg" value="hidden" style="margin-top:3px"/> <span>🔒 <b>Hidden</b> - "tap View Enquiry to read it"</span></label>
+        <div style="font-size:12px;font-weight:700;margin:12px 0 6px">📞 Customer's number</div>
+        <select id="pvNum" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+          <option value="auto" selected>🧩 Auto - FULL to paid sellers · MASKED (077 XXX XX18) to 🧪 trial &amp; inactive</option>
+          <option value="full">🎁 Full to every seller - free sample</option>
+        </select>
+        <p style="font-size:11px;color:var(--muted);margin:6px 0 0">Every seller gets a <b>View Enquiry</b> button. Paid sellers open the full enquiry with the customer's number; trial / inactive sellers get the Activate card ($10/month or $80/year, EcoCash / OneMoney) and the enquiry is replayed to them in full once they pay.</p>
+      </div>
+
+      <div id="pvContactWrap">
       <label style="font-size:12px;font-weight:600;display:block;margin:12px 0 4px">Contact shown to the seller</label>
       <select id="pvContactMode" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
         <option value="mask" selected>🕵️ Masked - show a teaser (+263 77 2XX XXXX); unlock on reactivate</option>
@@ -16783,6 +16807,7 @@ router.get("/profile-activity", requireSupplierAdmin, async (req, res) => {
         <option value="show">📞 Show - reveal the full visitor number</option>
       </select>
       <p style="font-size:11px;color:var(--muted);margin-top:4px">The enquiry text and the contact both go in the message. Masked is the money-maker: the seller sees a real lead they can only unlock by reactivating. Replies can't reach the buyer - they open the seller's menu, where inactive sellers see 💳 Activate Listing.</p>
+      </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px">
         <div>
@@ -16796,7 +16821,7 @@ router.get("/profile-activity", requireSupplierAdmin, async (req, res) => {
       </div>
 
       <label style="font-size:12px;font-weight:600;display:block;margin:14px 0 4px">Note / enquiry <span style="color:var(--muted);font-weight:400">(optional - appears inside the alert)</span></label>
-      <textarea id="pvNote" rows="3" placeholder="e.g. asked about brake pads for a Toyota Aqua" maxlength="160"
+      <textarea id="pvNote" rows="3" placeholder="e.g. asked about brake pads for a Toyota Aqua" maxlength="600"
         style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-family:inherit;resize:vertical"></textarea>
 
       <label style="font-size:12px;font-weight:600;display:block;margin:14px 0 4px">📎 Attach photo(s) <span style="color:var(--muted);font-weight:400">(optional - uploaded, not a link)</span></label>
@@ -16898,6 +16923,9 @@ router.get("/profile-activity", requireSupplierAdmin, async (req, res) => {
     });
     input.value='';
   }
+  function pvKindChange(){ var k=document.querySelector('input[name=pvKind]:checked').value;
+    document.getElementById('pvEnqWrap').style.display=(k==='enquiry')?'':'none';
+    document.getElementById('pvContactWrap').style.display=(k==='enquiry')?'none':''; }
   function pvAlertMsg(msg, ok){ var el=document.getElementById('pvAlert'); el.style.display=''; el.textContent=msg;
     el.style.background=ok?'#dcfce7':'#fee2e2'; el.style.color=ok?'#15803d':'#b91c1c'; window.scrollTo({top:0,behavior:'smooth'}); }
   function pvEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
@@ -16961,6 +16989,8 @@ router.get("/profile-activity", requireSupplierAdmin, async (req, res) => {
     var contactMode=document.getElementById('pvContactMode').value;
     var skip=document.getElementById('pvSkipRecent').value;
     var cmLabel = contactMode==='show'?'the FULL contact will be shown':(contactMode==='auto'?'full to paid, masked to the rest':(contactMode==='mask'?'a MASKED teaser number will be shown':'no contact shown'));
+    var pvMsgMode=(document.querySelector('input[name=pvMsg]:checked')||{}).value||'open', pvNumMode=document.getElementById('pvNum').value;
+    if(kind==='enquiry') cmLabel='Message: '+(pvMsgMode==='open'?'📖 open':'🔒 hidden')+' · number: '+(pvNumMode==='full'?'🎁 full to everyone':'full to paid, masked to trial / inactive')+' · View Enquiry button';
     if(!confirm('Send '+(kind==='enquiry'?'enquiry':'profile view')+' to '+keys.length+' seller'+(keys.length===1?'':'s')+'?\\n'+cmLabel+(sendAlert?'':' (counter bump only, no WhatsApp alert)'))) return;
     var btn=document.getElementById('pvSendBtn'); btn.disabled=true; var old=btn.textContent; btn.textContent='Sending…';
     var p=new URLSearchParams();
@@ -16974,6 +17004,7 @@ router.get("/profile-activity", requireSupplierAdmin, async (req, res) => {
     p.set('viewsToAdd', String(views));
     p.set('recipients', JSON.stringify(keys.map(function(k){return {phone:PV_sel[k].phone, supplierId:PV_sel[k].supplierId};})));
     p.set('photoUrls', JSON.stringify(PV_photos));
+    if(kind==='enquiry'){ p.set('leadMode','1'); p.set('msgMode',pvMsgMode); p.set('numMode',pvNumMode); }
     fetch('/zq-admin/profile-activity/send',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p.toString()})
       .then(function(r){return r.json();}).then(function(d){
         btn.disabled=false; btn.textContent=old;
@@ -17020,7 +17051,7 @@ router.get("/profile-activity", requireSupplierAdmin, async (req, res) => {
         html+='<tr style="border-bottom:1px solid #f1f5f9">'
           +'<td style="padding:6px 8px;font-size:12px;white-space:nowrap">'+pvEsc(pvAgo(x.at))+'</td>'
           +'<td style="padding:6px 8px;font-size:12px"><strong>'+pvEsc(x.business||'')+'</strong><br><span style="font-family:monospace;color:#0369a1;font-size:11px">'+pvEsc(x.phone||'')+'</span></td>'
-          +'<td style="padding:6px 8px;font-size:12px">'+(x.kind==='enquiry'?'📩 Enquiry':'👁 View')+(x.views?(' +'+x.views):'')+'</td>'
+          +'<td style="padding:6px 8px;font-size:12px">'+(x.kind==='enquiry'?'📩 Enquiry':'👁 View')+(x.views?(' +'+x.views):'')+(x.ref?('<br><span style="font-size:10px;color:var(--muted)">'+pvEsc(x.ref)+(x.opened?(' · opened '+x.opened+'×'):'')+(x.lockedHits?(' · 🔒 '+x.lockedHits+'× tried'):'')+'</span>'):'')+'</td>'
           +'<td style="padding:6px 8px;font-size:12px;color:var(--muted);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+pvEsc(x.note||'')+'">'+pvEsc(x.note||'')+'</td>'
           +'<td style="padding:6px 8px;font-size:12px">'+(x.contactShown?'<span style="color:#15803d">shown</span>':'<span style="color:var(--muted)">hidden</span>')+'</td>'
           +'<td style="padding:6px 8px;font-size:12px">'+(x.paid?'<span style="color:#15803d">paid</span>':'<span style="color:#b45309">unpaid</span>')+'</td></tr>';
@@ -17030,6 +17061,7 @@ router.get("/profile-activity", requireSupplierAdmin, async (req, res) => {
     }).catch(function(e){ el.textContent='Error: '+e.message; });
   }
   pvRenderSel();
+  pvKindChange();
   pvLoadAll();
   pvLoadHistory();
   </script>`;
@@ -17059,6 +17091,12 @@ router.post("/profile-activity/send", requireSupplierAdmin, async (req, res) => 
     if (viewsToAdd > 500) viewsToAdd = 500;
     let skipRecentDays = parseInt(b.skipRecentDays, 10); if (isNaN(skipRecentDays) || skipRecentDays < 0) skipRecentDays = 0;
     if (!sendAlert && viewsToAdd <= 0) throw new Error("Nothing to do: enable the alert or set a counter bump.");
+    // 💬 View Enquiry mode for enquiries (services/zqLeadAlerts.js)
+    const leadMode = kind === "enquiry" && b.leadMode === "1";
+    const msgOpen  = b.msgMode !== "hidden";
+    const numMode  = b.numMode === "full" ? "full" : "auto";
+    if (leadMode && sendAlert && String(note).trim().length < 3) throw new Error("Type the customer's enquiry message.");
+    const LA = await import("../services/zqLeadAlerts.js");
 
     // Uploaded photo URLs (from /zq-admin/broadcast/upload). The image is gated:
     // it is only delivered once the seller is ACTIVE (see below + chatbotEngine).
@@ -17116,9 +17154,34 @@ router.post("/profile-activity/send", requireSupplierAdmin, async (req, res) => 
 
       // Send the profile-open / enquiry alert (+ notification contacts)
       let anyOk = false;
+      let leadLog = null;
       if (sendAlert) {
         const targets = [...new Set([r.phone, ...(supplierDoc?.notificationContacts || []).map(_mrNorm)])].filter(Boolean);
-        for (const t of targets) {
+        let handled = false;
+        // 💬 Enquiry → View Enquiry alert (open / hidden message; number full to paid, masked to trial / inactive)
+        if (leadMode && supplierDoc) {
+          try {
+            leadLog = await ManualEnquiry.create({
+              supplierId: supplierDoc._id, supplierPhone: r.phone, businessName, kind, visitorPhone: visitorPhone || "",
+              note: note.slice(0, 200), fullNote: note.slice(0, 1500), source, sellerPaid,
+              messageOpen: msgOpen, numberMode: numMode, viewsAdded: viewsToAdd, photos: hasPhoto ? photoUrls : [], createdBy, alertSent: false
+            });
+            leadLog.ref = LA.enquiryRef(leadLog._id);
+            const out = await LA.sendSellerEnquiry(supplierDoc, leadLog.toObject(), targets);
+            anyOk = out.ok; handled = true;
+            await ManualEnquiry.updateOne({ _id: leadLog._id }, { $set: { ref: leadLog.ref, alertSent: out.ok, locked: out.locked,
+              contactShown: !out.locked && !!visitorPhone } });
+          } catch (e) { console.warn("[PROFILE ACT] enquiry alert failed, using the old alert", r.phone, e.message); }
+        }
+        // 👁 Profile view on a seller who hasn't paid → masked visitor + See Visitor → Activate
+        // (only once zq_view_alert is approved; until then the old alert below is used)
+        if (!handled && kind === "view" && supplierDoc && effMode !== "show") {
+          try {
+            const out = await LA.sendSellerViewLocked(supplierDoc, { visitorPhone: effMode === "hide" ? "" : visitorPhone, via: _PV_SOURCES[source] || "ZimQuote link", phones: targets });
+            if (out && out.ok) { anyOk = true; handled = true; }
+          } catch (e) { console.warn("[PROFILE ACT] view alert", r.phone, e.message); }
+        }
+        for (const t of (handled ? [] : targets)) {
           const out = await _pvSendProfileOpen({ phone: t, businessName, source, note, contactMode: effMode, visitorPhone, kind, hasPhoto, photoLocked, sellerActive });
           if (out.ok) anyOk = true;
           else console.warn("[PROFILE ACT] alert failed", t, out.error);
@@ -17176,7 +17239,7 @@ router.post("/profile-activity/send", requireSupplierAdmin, async (req, res) => 
       }
 
       // Log to history (powers the panel + future de-dup)
-      try {
+      if (!leadLog) try {
         await ManualEnquiry.create({
           supplierId:   supplierDoc?._id,
           supplierPhone: r.phone,
@@ -17266,7 +17329,8 @@ router.get("/profile-activity/history", requireSupplierAdmin, async (req, res) =
     res.json({ ok: true, rows: rows.map(x => ({
       at: x.createdAt, business: x.businessName || "", phone: x.supplierPhone || "",
       kind: x.kind || "view", visitor: x.visitorPhone || "", note: x.note || "",
-      contactShown: !!x.contactShown, paid: !!x.sellerPaid, views: x.viewsAdded || 0, alert: !!x.alertSent
+      contactShown: !!x.contactShown, paid: !!x.sellerPaid, views: x.viewsAdded || 0, alert: !!x.alertSent,
+      ref: x.ref || "", opened: x.openCount || 0, lockedHits: x.lockedHits || 0
     })) });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -17337,6 +17401,7 @@ router.get("/school-activity", requireSupplierAdmin, async (req, res) => {
       <textarea id="saNote" rows="4" placeholder="e.g. Looking for a place in Grade 1 for 2027, is there space and what are the fees?"
         style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px;font-family:inherit;resize:vertical"></textarea>
 
+      <div id="saContactWrap">
       <label style="font-size:12px;font-weight:600;display:block;margin:14px 0 4px">Contact shown to the school</label>
       <select id="saContactMode" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
         <option value="auto" selected>🧩 Auto - FULL number to active schools, MASKED to inactive &amp; 🧪 trial</option>
@@ -17344,10 +17409,18 @@ router.get("/school-activity", requireSupplierAdmin, async (req, res) => {
         <option value="show">📞 Show - reveal the full visitor number</option>
       </select>
       <p style="font-size:11px;color:var(--muted);margin-top:4px">Inactive schools see a masked teaser and are told to reply <b>menu</b> and activate ($${SCHOOL_ANNUAL_PRICE}/year) to see the full number and reply. Active schools see the real number.</p>
+      </div>
 
-      <div id="saShowMsgWrap" style="margin-top:12px;padding:10px 12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px">
-        <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px;font-weight:600"><input type="checkbox" id="saShowMsg" style="margin-top:3px"/> 📖 Let the school read the enquiry - number masked on the notification</label>
-        <p style="font-size:11px;color:var(--muted);margin:4px 0 0 22px">Every school (🧪 trial too) sees the parent's message in the alert, with the number masked (077 *** **67) and a <b>View Enquiry</b> button. Fully activated schools tap it to see the number and reply; trial / inactive schools see the message and activate ($${SCHOOL_ANNUAL_PRICE}/year, EcoCash) to unlock the number. Saved under School Applications.</p>
+      <div id="saEnqWrap" style="margin-top:14px;padding:12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px">
+        <div style="font-size:12px;font-weight:700;margin-bottom:6px">💬 Message in the alert</div>
+        <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px;margin-bottom:4px"><input type="radio" name="saMsg" value="open" checked style="margin-top:3px"/> <span>📖 <b>Open</b> - the school reads the parent's message in the alert</span></label>
+        <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px"><input type="radio" name="saMsg" value="hidden" style="margin-top:3px"/> <span>🔒 <b>Hidden</b> - "tap View Enquiry to read it"</span></label>
+        <div style="font-size:12px;font-weight:700;margin:12px 0 6px">📞 Parent's number</div>
+        <select id="saNum" style="width:100%;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+          <option value="auto" selected>🧩 Auto - FULL to activated schools · MASKED (077 XXX XX18) to 🧪 trial &amp; inactive</option>
+          <option value="full">🎁 Full to every school - free sample (trial schools can open this one)</option>
+        </select>
+        <p style="font-size:11px;color:var(--muted);margin:6px 0 0">Every school gets a <b>View Enquiry</b> button. Activated schools open the full enquiry and reply; trial / inactive schools get the same Activate card as applications ($${SCHOOL_ANNUAL_PRICE}/year, EcoCash) and the enquiry opens once they pay. Saved under School Applications.</p>
       </div>
 
       <div id="saViewsWrap" style="margin-top:14px">
@@ -17389,7 +17462,8 @@ router.get("/school-activity", requireSupplierAdmin, async (req, res) => {
   function saEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function saKindChange(){ var k=document.querySelector('input[name=saKind]:checked').value;
     document.getElementById('saViewsWrap').style.display=(k==='view')?'':'none';
-    document.getElementById('saShowMsgWrap').style.display=(k==='enquiry')?'':'none';
+    document.getElementById('saEnqWrap').style.display=(k==='enquiry')?'':'none';
+    document.getElementById('saContactWrap').style.display=(k==='enquiry')?'none':'';
     document.getElementById('saNoteLbl').innerHTML = (k==='enquiry')
       ? 'Enquiry / note <span style="color:#dc2626">*</span>' : 'Note <span style="color:var(--muted);font-weight:400">(optional)</span>'; }
   function saCountRender(){ var n=Object.keys(SA_sel).length; document.getElementById('saCount').textContent=n;
@@ -17430,14 +17504,15 @@ router.get("/school-activity", requireSupplierAdmin, async (req, res) => {
     var note=document.getElementById('saNote').value.trim();
     if(!ids.length){ saAlert('Select at least one school.',false); return; }
     if(kind==='enquiry' && note.length<3){ saAlert('Type the enquiry / note to send.',false); return; }
-    var showMsg = kind==='enquiry' && document.getElementById('saShowMsg').checked;
-    if(!confirm('Send this '+(kind==='enquiry'?'enquiry':'profile-view alert')+' to '+ids.length+' school'+(ids.length===1?'':'s')+'?'+(showMsg?'\\n\\n📖 They read the message; the parent number is masked on the notification.':''))) return;
+    var msgMode = (document.querySelector('input[name=saMsg]:checked')||{}).value||'open';
+    var numMode = document.getElementById('saNum').value;
+    if(!confirm('Send this '+(kind==='enquiry'?'enquiry':'profile-view alert')+' to '+ids.length+' school'+(ids.length===1?'':'s')+'?'+(kind==='enquiry'?('\\n\\nMessage: '+(msgMode==='open'?'📖 open':'🔒 hidden')+'\\nNumber: '+(numMode==='full'?'🎁 full to everyone (free sample)':'full to activated, masked to trial / inactive')):''))) return;
     var btn=document.getElementById('saSendBtn'); btn.disabled=true; var old=btn.textContent; btn.textContent='Sending…';
     var p=new URLSearchParams();
     p.set('kind',kind); p.set('note',note);
     p.set('visitorPhone',document.getElementById('saVisitor').value);
     p.set('contactMode',document.getElementById('saContactMode').value);
-    p.set('showMsg', showMsg?'1':'0');
+    if(kind==='enquiry'){ p.set('leadMode','1'); p.set('msgMode',msgMode); p.set('numMode',numMode); }
     p.set('viewsToAdd',document.getElementById('saViews').value||'0');
     p.set('schoolIds',JSON.stringify(ids));
     fetch('/zq-admin/school-activity/send',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p.toString()})
@@ -17479,20 +17554,26 @@ router.post("/school-activity/send", requireSupplierAdmin, async (req, res) => {
     // message visible and the number masked; activated schools open it in full,
     // trial / inactive ones unlock the number by activating. Off = unchanged.
     const showMsg = kind === "enquiry" && (b.showMsg === "1" || b.showMsg === "true");
+    // 💬 View Enquiry mode (services/schoolApplicationLeads.js + zqLeadAlerts.js):
+    // message open / hidden (admin's choice); number FULL to activated schools and
+    // MASKED to trial / inactive ones - or "full to everyone" as a free sample.
+    const leadMode = kind === "enquiry" && (b.leadMode === "1" || showMsg);
+    const msgOpen  = b.msgMode ? b.msgMode === "open" : showMsg;
+    const numFull  = b.numMode === "full";
 
     let sent = 0, failed = 0, masked = 0;
     for (const id of ids) {
       try {
         const school = await SP.findById(id).lean();
         if (!school) { failed++; continue; }
-        if (showMsg) {
+        if (leadMode) {
           const _L = await import("../services/schoolApplicationLeads.js");
-          await _L.createSchoolApplication({
+          const _r = await _L.createSchoolApplication({
             schoolId: school._id, kind: "enquiry", enquiryType: "message",
             message: note, parentPhone: visitor || "", source: "admin_activity", createdBy: "admin"
-          }, { notify: true, showMessage: true });
+          }, { notify: true, showMessage: msgOpen, forceOpen: numFull });
           SP.findByIdAndUpdate(id, { $inc: { inquiries: 1 } }).catch(() => {});
-          if (visitor) masked++;
+          if (visitor && _r?.lead?.lockedAtSend) masked++;
           sent++;
           await new Promise(r2 => setTimeout(r2, 1200));
           continue;
@@ -17579,7 +17660,7 @@ router.post("/school-activity/send", requireSupplierAdmin, async (req, res) => {
         console.error("[SCHOOL ACTIVITY] send failed for", id, "-", err.message);
       }
     }
-    console.log(`[SCHOOL ACTIVITY] kind=${kind} mode=${contactMode}${showMsg ? " +read-message" : ""} → sent ${sent}/${ids.length} (masked ${masked})`);
+    console.log(`[SCHOOL ACTIVITY] kind=${kind} mode=${contactMode}${leadMode ? ` +lead(msg=${msgOpen ? "open" : "hidden"},num=${numFull ? "full" : "auto"})` : ""} → sent ${sent}/${ids.length} (masked ${masked})`);
     res.json({ ok: true, total: ids.length, sent, failed, masked });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -17604,6 +17685,7 @@ registerAssuredAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, s
 // ── Truck / van owners (routes/truckAdmin.js) ────────────────────────────────
 registerTruckAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
+registerZqAlertTemplatesAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge });   // 📨 /zq-admin/alert-templates
 console.log("[SUPPLIER ADMIN] loaded: 💬 Inbox + 🛡️ Verify + requests-only (v2026-12-25)");
 
 export default router;

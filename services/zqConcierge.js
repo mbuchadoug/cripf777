@@ -253,6 +253,11 @@ export async function conciergeAction({ from, action }) {
     // 🛡️ Verification badge steps / "verify" (services/zqVerify.js)
     try { const { verifyAction } = await import("./zqVerify.js"); if (await verifyAction(from, action)) return true; }
     catch (e) { console.error("[ZQ VERIFY]", e.message); }
+    // 💬 Seller taps View Enquiry on an admin-sent enquiry (services/zqLeadAlerts.js)
+    if (typeof action === "string" && /^zqe_open_/i.test(action.trim())) {
+      try { const { leadAction } = await import("./zqLeadAlerts.js"); if (await leadAction(from, action)) return true; }
+      catch (e) { console.error("[ZQ LEAD]", e.message); }
+    }
 
     // 💳 Inbox payment requests (zqp_*), a typed EcoCash number, or "pay"
     // zqi_* = Inbox payments. Old zqp_* taps are only ours if an Inbox payment has that ref -
