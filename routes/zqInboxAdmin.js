@@ -19,6 +19,7 @@ import {
   routeTo, whoIs, fileInboxMedia, FILE_AS_LABELS, createFromChat, suggestPlace
 } from "../services/zqConcierge.js";
 import { startRequestAlerts } from "../services/zqRequestAlerts.js";
+import { registerZqVerifyAdminRoutes } from "./zqVerifyAdmin.js";
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024, files: 1 } });
 const money = n => `$${Number(n || 0).toFixed(2)}`;
@@ -39,6 +40,7 @@ const QUICK_ASKS = [
 
 export function registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat }) {
   startRequestAlerts();   // 🔔 every new request → WhatsApp to the alert numbers (services/zqRequestAlerts.js)
+  registerZqVerifyAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });   // 🛡️ /zq-admin/verify (verification badges)
   const flash = req =>
     (req.query.success ? `<div style="background:#dcfce7;color:#166534;padding:12px 14px;border-radius:8px;margin-bottom:14px">✅ ${esc(req.query.success)}</div>` : "") +
     (req.query.error ? `<div class="alert red" style="margin-bottom:14px">❌ ${esc(req.query.error)}</div>` : "");
@@ -67,7 +69,7 @@ export function registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layou
       res.send(layout("Inbox", `${flash(req)}
 <div class="stats-grid">${stat(unreadN, "Unread conversations", "red")}${stat(todayN, "Messages today", "blue")}</div>
 <div class="panel">
-  <div class="panel-head"><h3>💬 Inbox <span class="count">${threads.length}</span></h3>
+  <div class="panel-head"><h3>💬 Inbox <span class="count">${threads.length}</span> <a class="btn btn-sm btn-gray" href="/zq-admin/verify" style="margin-left:8px">🛡️ Verify sellers</a></h3>
     <form class="filter-form" method="GET">
       <input name="q" value="${esc(q)}" placeholder="Phone number">
       <select name="show">${[["open", "Unread + last 7 days"], ["unread", "Unread only"], ["all", "All"]].map(([v, l]) => `<option value="${v}" ${show === v ? "selected" : ""}>${l}</option>`).join("")}</select>

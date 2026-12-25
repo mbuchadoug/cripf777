@@ -695,12 +695,12 @@ export async function partnerOptions(kind, { limit = 8, vehicle = "" } = {}) {
     const q = kind === "plumbing" ? { categories: "plumbing", active: true }
       : kind === "electrical" ? { categories: "electrical", active: true }
       : { profileType: "biker", active: true };
-    const rows = await SP.find(q, { businessName: 1, riderDisplayName: 1, phone: 1, "location.area": 1, "location.city": 1 })
-      .sort({ completedTrips: -1, tierRank: -1 }).limit(6).lean();
+    const rows = await SP.find(q, { businessName: 1, riderDisplayName: 1, phone: 1, "location.area": 1, "location.city": 1, verified: 1 })
+      .sort({ verified: -1, completedTrips: -1, tierRank: -1 }).limit(6).lean();     // ✅ verified partners first
     for (const s of rows) {
       const ph = intl(s.phone);
       if (!ph || out.some(o => o.phone === ph)) continue;
-      out.push({ name: s.riderDisplayName || s.businessName || local(ph), phone: ph, supplierId: s._id, source: "platform",
+      out.push({ name: `${s.verified ? "✅ " : ""}${s.riderDisplayName || s.businessName || local(ph)}`, phone: ph, supplierId: s._id, source: "platform",
                  area: [s.location?.area, s.location?.city].filter(Boolean).join(", ") });
     }
   } catch (_) {}

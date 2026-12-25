@@ -250,6 +250,9 @@ export async function conciergeAction({ from, action }) {
     const a = String(action || "").trim().toLowerCase();
     if (!a) return false;
     const p = normPhone(from);
+    // 🛡️ Verification badge steps / "verify" (services/zqVerify.js)
+    try { const { verifyAction } = await import("./zqVerify.js"); if (await verifyAction(from, action)) return true; }
+    catch (e) { console.error("[ZQ VERIFY]", e.message); }
 
     // 💳 Inbox payment requests (zqp_*), a typed EcoCash number, or "pay"
     // zqi_* = Inbox payments. Old zqp_* taps are only ours if an Inbox payment has that ref -
@@ -620,6 +623,9 @@ export async function inboxMedia({ from, buffer, mime = "", filename = "", capti
   try {
     const media = saveInboxFile(p, buffer, mime, filename);
     await inboxAdd(p, { dir: "in", kind: "media", text: caption || (media.image ? "📷 Photo" : `📎 ${media.name}`), media });
+    // 🛡️ A seller sending verification documents (services/zqVerify.js)
+    try { const { verifyMedia } = await import("./zqVerify.js"); if (await verifyMedia(p, media)) return true; }
+    catch (e) { console.error("[ZQ VERIFY] media:", e.message); }
     alertAdmins(p, "media", caption || media.name);
     const US = await userSession();
     const isNew = !(await US.exists({ phone: p }));

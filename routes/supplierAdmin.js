@@ -4626,6 +4626,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
     { href: "/zq-admin",                 label: "📊 Dashboard",          active: isDashboard },
     { href: "/zq-admin/quote-desk",      label: "📝 Quote Desk",         active: isQuoteDesk },
     { href: "/zq-admin/inbox",           label: "💬 Inbox",              active: t === "Inbox" || t.startsWith("Inbox:") },
+    { href: "/zq-admin/verify",          label: "🛡️ Verify",             active: t === "Verify" || t.startsWith("Verify:") },
     { href: "/zq-admin/jobs",            label: "✅ Jobs Desk",          active: t === "Jobs Desk" || t === "New Job" || t === "Partner Payouts" || t.startsWith("Job:") },
     { href: "/zq-admin/trucks",          label: "🚚 Trucks",             active: t === "Trucks" || t.startsWith("Truck:") },
     // ── Suppliers ─────────────────────────────────────────────────────────────
@@ -17578,6 +17579,6 @@ registerAssuredAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, s
 // ── Truck / van owners (routes/truckAdmin.js) ────────────────────────────────
 registerTruckAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
-console.log("[SUPPLIER ADMIN] loaded: 💬 Inbox + requests-only (v2026-12-24)");
+console.log("[SUPPLIER ADMIN] loaded: 💬 Inbox + 🛡️ Verify + requests-only (v2026-12-25)");
 
 export default router;
