@@ -600,7 +600,7 @@ router.get("/suppliers", requireSupplierAdmin, async (req, res) => {
         var ids=[].slice.call(document.querySelectorAll('.rowchk:checked')).map(function(c){return c.value;});
         if(!ids.length){ alert('Select at least one supplier first.'); return; }
         var verb={activate:'Activate',deactivate:'Deactivate',trial:'Put on a silent trial:',endtrial:'End the trial for'}[action]||action;
-        if(!confirm(verb+' '+ids.length+' supplier'+(ids.length===1?'':'s')+'?'+(action==='trial'?'\n\nThey stay listed and searchable, buyers see ZimQuote\'s number, and their leads arrive masked with an Activate button ($10/mo or $80/yr). They are NOT told.':''))) return;
+        if(!confirm(verb+' '+ids.length+' supplier'+(ids.length===1?'':'s')+'?'+(action==='trial'?'\\n\\nThey stay listed and searchable, buyers see ZimQuote\\'s number, and their leads arrive masked with an Activate button ($10/mo or $80/yr). They are NOT told.':''))) return;
         document.getElementById('bulkIds').value=ids.join(',');
         document.getElementById('bulkAction').value=action;
         document.getElementById('bulkForm').submit();
