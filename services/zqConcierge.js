@@ -21,7 +21,7 @@ import path from "path";
 import fs from "fs";
 import { sendText, sendButtons, sendList } from "./metaSender.js";
 
-export const CONCIERGE_VERSION = "v2026-12-24";
+export const CONCIERGE_VERSION = "v2026-12-25-routing";
 
 export function searchOff() {
   return String(process.env.ZQ_SELLER_SEARCH || "off").trim().toLowerCase() !== "on";
@@ -269,6 +269,7 @@ export async function conciergeAction({ from, action }) {
     if (/\s/.test(a)) return false;
 
     if (a === "zqc_home") { await sendNeedChooser(from); return true; }
+    if (a.startsWith("zqc_iam_")) return await _triageTap(from, a);
 
     if (a === "zqc_ask") {
       await setTemp(p, { zqAsk: new Date() }, { zqNeed: 1 });
@@ -346,6 +347,239 @@ export async function closeChat(phone) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
+// PHASE 3 - put people and messages in the RIGHT place (2026-12-25)
+// ─────────────────────────────────────────────────────────────────────────────
+//  • A photo / file nobody was waiting for → "What is this for?" card
+//    (rider · truck owner · list business · get a price · book · something else).
+//  • Admin (web Inbox / Quote Desk) can: send that card, start rider / truck /
+//    seller sign-up for the person, file an inbox photo as a truck photo, truck
+//    owner ID, rider ID or rider+bike photo, and turn a chat or a quote request
+//    into a booking (truck / delivery / plumber / electrician) or a quote request.
+// ═════════════════════════════════════════════════════════════════════════════
+const TRIAGE_GAP_MS = 30 * 60 * 1000;
+const RIDER_WORDS = /\b(bike|motor ?bike|motorcycle|rider|biker|delivery|honda|yamaha|suzuki|boxer|scooter)\b/i;
+const TRUCK_WORDS = /\b(truck|lorry|tipper|lowbed|van|bakkie|pick ?up|isuzu|nissan ud|hino|fuso|ton(ne)?s?)\b/i;
+const ID_WORDS = /\b(id|national id|identity|licen[cs]e|passport)\b/i;
+
+/** Where a piece of text most likely belongs (for banners / pre-selection). */
+export function suggestPlace(text = "") {
+  const t = String(text || "").toLowerCase();
+  // Stricter than _bookIdFor: "40 bags cement delivered to Ruwa" is still a quote.
+  let kind = null;
+  if (/\b(truck|lorry|lorries|tipper|lowbed|low bed|flatbed|van hire|hire a van|moving house|move house|house move|removals?|relocat\w*)\b/.test(t)) kind = "truck";
+  else if (/\b(biker|rider|courier|parcel|errand|send (a |my )?(package|documents?|cake|food))\b/.test(t) || /\bdeliver (a|my|the|this) (parcel|package|documents?|cake|food|order)\b/.test(t)) kind = "delivery";
+  else { const b = _bookIdFor(t); if (b && /plumbing|electrical/.test(b.id)) kind = b.id.replace("zqa_new_", ""); }
+  if (!kind) return null;
+  const b = { id: "zqa_new_" + kind, title: kind };
+  return { kind, id: b.id, label: { truck: "🚚 Truck booking", delivery: "🏍️ Delivery (biker)", plumbing: "🔧 Plumber booking", electrical: "⚡ Electrician booking" }[kind] || b.title };
+}
+
+export async function sendTriage(to, { photo = true, caption = "", isNew = false } = {}) {
+  const c = String(caption || "");
+  const rows = [
+    { id: "zqc_iam_rider", title: "🏍️ I'm a rider", description: "Register my motorbike for delivery jobs" },
+    { id: "zqc_iam_truck", title: "🚚 I own a truck / van", description: "Register my truck for hire jobs" },
+    { id: "register_supplier", title: "🏪 List my business", description: "Shop, trade, service, tutor or school" },
+    { id: "zqc_iam_quote", title: "📝 Get a price for this", description: "We find sellers and send you a quotation" },
+    { id: "zqa_home", title: "⚡ Book a service", description: "Biker · Truck · Plumber · Electrician" },
+    { id: "zqc_iam_chat", title: "💬 Something else", description: "Send a message to the ZimQuote team" }
+  ];
+  // Caption hints move the likely option to the top
+  if (TRUCK_WORDS.test(c)) rows.unshift(rows.splice(1, 1)[0]);
+  else if (!RIDER_WORDS.test(c) && /\b(price|quote|how much|cost|buy|need|want)\b/i.test(c)) rows.unshift(rows.splice(3, 1)[0]);
+  const what = photo ? "photo" : "file";
+  return sendList(to,
+    `${isNew ? "👋 *Welcome to ZimQuote!*\n\n" : ""}✅ *Got your ${what}* - it's safe with our team.\n\n*What is it for?* Tap one so we put it in the right place.${ID_WORDS.test(c) ? "\n\n🔒 ID photos are only seen by the ZimQuote team." : ""}`,
+    rows);
+}
+
+async function _windowOpen(p) {
+  try { const { inWindow } = await import("./assuredDesk.js"); return await inWindow(p); } catch (_) { return false; }
+}
+
+const ROUTE_LINE = {
+  rider:  "Register as a delivery rider on ZimQuote: reply BECOME A RIDER.",
+  truck:  "Register your truck or van on ZimQuote: reply LIST MY TRUCK.",
+  seller: "List your business on ZimQuote: reply LIST MY BUSINESS.",
+  quote:  "Get a price from ZimQuote: reply REQUEST A QUOTE and tell us what you need.",
+  book:   "Book a biker, truck, plumber or electrician: reply BOOK A SERVICE.",
+  triage: "We received your photo. Reply RIDER, TRUCK or QUOTE so we know what it is for."
+};
+const ROUTE_LABEL = { rider: "🏍️ Rider sign-up", truck: "🚚 Truck sign-up", seller: "🏪 List-my-business", quote: "📝 Request a Quote", book: "⚡ Book a Service", triage: "❓ What is this for? card" };
+
+/**
+ * Send a person to the right flow. Used by the "What is this for?" taps and by
+ * the admin ("Send them to…"). Outside the 24 h window (admin only) the person
+ * gets a one-line template telling them what to reply.
+ * @returns {Promise<"flow"|"template">}
+ */
+export async function routeTo(phone, where, { by = "", fromTap = false } = {}) {
+  const p = normPhone(phone);
+  if (!ROUTE_LINE[where]) throw new Error("Unknown place");
+  if (!fromTap && !(await _windowOpen(p))) {
+    const { notifyAny } = await import("./assuredDesk.js");
+    await notifyAny(p, { text: ROUTE_LINE[where], ref: "ZimQuote", line: ROUTE_LINE[where] });
+    if (by) await inboxAdd(p, { dir: "out", kind: "note", text: `➡️ Sent: ${ROUTE_LABEL[where]} (template - outside 24 h)`, by });
+    return "template";
+  }
+  await setTemp(p, {}, { zqChat: 1, zqAsk: 1, zqNeed: 1 });        // leave the inbox chat so their answers go to the flow
+  if (where === "rider") {
+    const { handleBikerMessage } = await import("./bikerDispatch.js");
+    await handleBikerMessage({ from: p, text: "become a rider", action: "" });
+  } else if (where === "truck") {
+    const { startSignup } = await import("./truckOwners.js");
+    await startSignup(p);
+  } else if (where === "seller") {
+    await sendButtons(p, { text: "🏪 *List your business on ZimQuote*\n\nGet customer requests on WhatsApp. Tap below to start - it takes 2 minutes.",
+      buttons: [B("register_supplier", "🏪 List My Business"), B("zqc_iam_chat", "💬 Ask a question")] });
+  } else if (where === "quote") {
+    const { handleQuoteDesk } = await import("./quoteDesk.js");
+    await handleQuoteDesk({ from: p, action: "sup_request_sellers" });
+  } else if (where === "book") {
+    const { showHome } = await import("./assuredDesk.js");
+    await showHome(p);
+  } else if (where === "triage") {
+    await setTemp(p, { zqTriageAt: new Date() });
+    await sendTriage(p, { photo: true });
+  }
+  if (by) await inboxAdd(p, { dir: "out", kind: "note", text: `➡️ Sent: ${ROUTE_LABEL[where]}`, by });
+  return "flow";
+}
+
+async function _triageTap(from, a) {
+  const p = normPhone(from);
+  const where = { zqc_iam_rider: "rider", zqc_iam_truck: "truck", zqc_iam_quote: "quote" }[a];
+  await setTemp(p, {}, { zqTriageAt: 1 });
+  if (a === "zqc_iam_chat") {
+    await setTemp(p, { zqChat: { until: new Date(Date.now() + 24 * 3600 * 1000), by: "triage" }, zqChatAckAt: new Date() }, { zqNeed: 1 });
+    await inboxAdd(p, { dir: "in", kind: "chat", text: "💬 Tapped: Something else" });
+    await sendText(from, "💬 *Tell us more* - type your message here (you can send more photos too). A ZimQuote agent will reply in this chat.\n\n_Type *menu* for the main menu._");
+    return true;
+  }
+  if (!where) return false;
+  await inboxAdd(p, { dir: "in", kind: "chat", text: `👆 Tapped: ${ROUTE_LABEL[where]}` });
+  if (where === "rider" || where === "truck") {
+    await sendText(from, `👍 Great - let's register you. We've kept the photo(s) you sent for our team.\n\n_You'll be asked for the photos again at the end so each one is filed in the right place._`);
+  }
+  await routeTo(p, where, { fromTap: true });
+  return true;
+}
+
+/** Who is this number on ZimQuote? (Inbox header chips) */
+export async function whoIs(phone) {
+  const p = normPhone(phone);
+  const out = { truck: null, rider: null, seller: null, jobs: 0, quotes: 0 };
+  const intlP = p;
+  const tasks = [
+    import("../models/truckOwner.js").then(m => m.default.findOne({ phone: intlP }, { name: 1, status: 1, regNumber: 1 }).lean()).then(x => { out.truck = x; }).catch(() => {}),
+    import("../models/supplierProfile.js").then(m => m.default.find({ phone: { $in: [p, "0" + p.slice(3), "+" + p] } }, { businessName: 1, profileType: 1, active: 1, riderKyc: 1 }).limit(3).lean())
+      .then(list => { for (const x of list || []) { if (x.profileType === "biker") out.rider = out.rider || x; else out.seller = out.seller || x; } }).catch(() => {}),
+    col("assuredjobs").countDocuments({ customerPhone: p, status: { $nin: ["done", "cancelled", "declined", "refunded"] } }).then(n => { out.jobs = n; }).catch(() => {}),
+    col("quoterequests").countDocuments({ customerPhone: p, status: { $in: ["new", "working", "sent_to_sellers", "quoted", "accepted"] } }).then(n => { out.quotes = n; }).catch(() => {})
+  ];
+  await Promise.all(tasks);
+  return out;
+}
+
+const FILE_AS = {
+  truck:      ["truck", "🚚 Truck photo (with plate)"],
+  truck_id:   ["id", "🪪 Truck owner's National ID"],
+  truck_more: ["extra", "📷 Extra truck photo"],
+  rider_id:   ["rider_id", "🪪 Rider's National ID"],
+  rider_bike: ["rider_bike", "🏍️ Rider with bike (plate showing)"]
+};
+export const FILE_AS_LABELS = Object.fromEntries(Object.entries(FILE_AS).map(([k, v]) => [k, v[1]]));
+
+/**
+ * File a photo from the Inbox where it belongs (truck owner files / rider ID check).
+ * Creates a draft truck owner if the number has none. Riders must exist first.
+ * @returns {Promise<{ link: string, label: string, note: string }>}
+ */
+export async function fileInboxMedia(phone, file, as, { by = "admin" } = {}) {
+  const p = normPhone(phone);
+  const spec = FILE_AS[as];
+  if (!spec) throw new Error("Choose where the photo goes.");
+  const fp = inboxFilePath(file);
+  if (!fp) throw new Error("That file is no longer on the server.");
+  const doc = await col("zq_inbox").findOne({ phone: p, "media.file": file });
+  if (!doc) throw new Error("That file isn't in this conversation.");
+  const mime = String(doc.media?.mime || "image/jpeg").toLowerCase();
+  if (!/^image\/(jpeg|jpg|png|webp)$/.test(mime) && !(as.startsWith("truck") && mime === "application/pdf")) throw new Error("Only photos (JPG / PNG / WEBP) can be filed there.");
+  const data = fs.readFileSync(fp);
+  let link = "", note = "";
+
+  if (as.startsWith("truck")) {
+    const TruckOwner = (await import("../models/truckOwner.js")).default;
+    const { TRUCK_DIR } = await import("./truckOwners.js");
+    const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : mime.includes("pdf") ? "pdf" : "jpg";
+    const name = `trk-${p.slice(-6)}-${spec[0]}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.${ext}`;
+    fs.mkdirSync(TRUCK_DIR, { recursive: true });
+    fs.writeFileSync(path.join(TRUCK_DIR, name), data);
+    let o = await TruckOwner.findOneAndUpdate({ phone: p },
+      { $push: { files: { kind: spec[0], name, mime, size: data.length, at: new Date() } },
+        $setOnInsert: { phone: p, status: "draft", source: "admin", adminNote: `Started from the Inbox by ${by}` } },
+      { upsert: true, new: true }).lean();
+    const hasT = (o.files || []).some(f => f.kind === "truck"), hasI = (o.files || []).some(f => f.kind === "id");
+    if (hasT && hasI && ["draft", "rejected"].includes(o.status)) {
+      o = await TruckOwner.findOneAndUpdate({ _id: o._id }, { $set: { status: "pending", rejectReason: "" } }, { new: true }).lean();
+      note = " · truck photo + ID in → ready to approve";
+    } else if (!o.name || !o.regNumber) note = " · fill in name, plate and size on the truck page (or start truck sign-up)";
+    link = `/zq-admin/trucks/${o._id}`;
+  } else {
+    const { getRider, invalidateRiderCache } = await import("./bikerDispatch.js");
+    const rider = await getRider(p);
+    if (!rider) throw new Error("No rider account for this number yet. Tap 🏍️ Rider sign-up first (or Riders → ➕ New), then file the photo.");
+    const fname = `kyc_${p}_${Date.now()}.${mime.includes("png") ? "png" : "jpg"}`;
+    try { await col("rider_kyc_files").insertOne({ _id: fname, phone: p, mime, size: data.length, data, createdAt: new Date(), source: "inbox" }); }
+    catch (e) { console.warn("[ZQ INBOX] rider file DB save:", e.message); }
+    try { const dir = path.join(process.cwd(), "private", "rider-kyc"); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, fname), data); }
+    catch (e) { console.warn("[ZQ INBOX] rider file disk save:", e.message); }
+    const url = `/zq-admin/bikers/kyc-file/${fname.replace(/\.(jpg|png)$/, "")}`;
+    const set = as === "rider_id"
+      ? { "riderKyc.idPhotoUrl": url }
+      : { "bike.photoUrl": url, "bike.photoSubmittedAt": new Date(), "riderKyc.selfieUrl": url };
+    const k = rider.riderKyc || {};
+    const verified = k.status === "approved" || !!rider.bike?.verifiedAt;
+    const hasId = as === "rider_id" || !!k.idPhotoUrl, hasBike = as === "rider_bike" || !!(k.selfieUrl || rider.bike?.photoUrl);
+    if (!verified && hasId && hasBike) { Object.assign(set, { "riderKyc.status": "pending", "riderKyc.submittedAt": new Date(), "riderKyc.rejectReason": "" }); note = " · ID + bike photo in → ready to check"; }
+    const SupplierProfile = (await import("../models/supplierProfile.js")).default;
+    await SupplierProfile.updateOne({ _id: rider._id }, { $set: set });
+    try { invalidateRiderCache(p); } catch (_) {}
+    link = `/zq-admin/bikers/${rider._id}`;
+  }
+  await col("zq_inbox").updateOne({ _id: doc._id }, { $set: { filedAs: as, filedAt: new Date(), filedBy: by } }).catch(() => {});
+  await inboxAdd(p, { dir: "out", kind: "note", text: `📁 Filed photo as: ${spec[1]}`, by });
+  return { link, label: spec[1], note };
+}
+
+/**
+ * Turn a chat (or a misplaced request) into the right thing:
+ *   kind: truck | delivery | plumbing | electrical  → Jobs Desk booking
+ *   kind: quote                                      → Quote Desk request
+ * The customer is told on WhatsApp (template outside 24 h).
+ * @returns {Promise<{ ref: string, link: string }>}
+ */
+export async function createFromChat(phone, { kind, pickup = "", dropoff = "", details = "", vehicle = "", area = "", by = "admin", customerName = "" } = {}) {
+  const p = normPhone(phone);
+  if (kind === "quote") {
+    const { adminCreateRequest, qRef } = await import("./quoteDesk.js");
+    const doc = await adminCreateRequest({ customerPhone: p, customerName, text: details, city: area, notifyCustomer: true });
+    await inboxAdd(p, { dir: "out", kind: "note", text: `📝 Quote request ${qRef(doc)} created from this chat`, by });
+    return { ref: qRef(doc), link: `/zq-admin/quote-desk/${doc._id}` };
+  }
+  const { createJob, notifyAny, KINDS, jobLines } = await import("./assuredDesk.js");
+  const job = await createJob({ kind, customerPhone: p, customerName, pickup, dropoff, details, vehicle, area, source: "admin", createdBy: by });
+  const k = KINDS[kind] || { label: "Booking" };
+  await notifyAny(p, {
+    text: `✅ *${k.label}* - booking *${job.ref}*\n\n${jobLines(job)}\n\nWe're getting your price - it comes here on WhatsApp. You pay only if you accept it.`,
+    buttons: [B("zqa_mine", "📋 My Bookings"), B("main_menu_back", "🏠 Main Menu")],
+    ref: job.ref, line: `We opened booking ${job.ref} for you. Your price will come here on WhatsApp.`
+  }).catch(e => console.warn("[ZQ ROUTE] customer notice:", e.message));
+  await inboxAdd(p, { dir: "out", kind: "note", text: `📦 Booking ${job.ref} (${k.label}) created from this chat`, by });
+  return { ref: job.ref, link: `/zq-admin/jobs/${job._id}` };
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
 // PHASE 2 - photos / files in the inbox, files from the web, pay buttons
 // ═════════════════════════════════════════════════════════════════════════════
 export const INBOX_DIR = process.env.ZQ_INBOX_DIR || path.join(process.cwd(), "private", "inbox");
@@ -388,16 +622,18 @@ export async function inboxMedia({ from, buffer, mime = "", filename = "", capti
     await inboxAdd(p, { dir: "in", kind: "media", text: caption || (media.image ? "📷 Photo" : `📎 ${media.name}`), media });
     alertAdmins(p, "media", caption || media.name);
     const US = await userSession();
-    if (!(await US.exists({ phone: p }))) return true;
-    const td = await tempDataOf(p);
+    const isNew = !(await US.exists({ phone: p }));
+    const td = isNew ? {} : await tempDataOf(p);
     const chatOpen = td.zqChat?.until && new Date(td.zqChat.until).getTime() > Date.now();
     if (chatOpen && td.zqChatAckAt && Date.now() - new Date(td.zqChatAckAt).getTime() < CHAT_ACK_MS) return true;
-    await setTemp(p, { zqChatAckAt: new Date() });
-    if (chatOpen) { await sendText(from, `✅ ${media.image ? "Photo" : "File"} sent to ZimQuote - we'll reply here.`); return true; }
-    await sendButtons(from, {
-      text: `✅ *Got your ${media.image ? "photo" : "file"}* - it's with our team.\n\nTell us what you need (item, quantity, area) and we'll get you prices. Or wait - we'll reply here.`,
-      buttons: [B("sup_request_sellers", "📝 Request a Quote"), B("zqa_home", "⚡ Book a Service"), B("main_menu_back", "🏠 Main Menu")]
-    });
+    if (chatOpen) { await setTemp(p, { zqChatAckAt: new Date() }); await sendText(from, `✅ ${media.image ? "Photo" : "File"} sent to ZimQuote - we'll reply here.`); return true; }
+    // Several photos in a row (bike + ID…): one card, then short "got it" notes.
+    if (td.zqTriageAt && Date.now() - new Date(td.zqTriageAt).getTime() < TRIAGE_GAP_MS) {
+      if (!td.zqTriageNoteAt || Date.now() - new Date(td.zqTriageNoteAt).getTime() > 60 * 1000) { await setTemp(p, { zqTriageNoteAt: new Date() }); await sendText(from, `✅ Got it - tap an option above so we know what the ${media.image ? "photos are" : "files are"} for.`); }
+      return true;
+    }
+    await setTemp(p, { zqTriageAt: new Date() }, { zqTriageNoteAt: 1 });   // also creates the session → no generic welcome menu
+    await sendTriage(from, { photo: media.image, caption, isNew });
     return true;
   } catch (e) {
     console.error("[ZQ INBOX] media:", e.message);

@@ -15,7 +15,8 @@ import mongoose from "mongoose";
 import multer from "multer";
 import {
   closeChat, normPhone, adminReplyWithPay, adminSendFile, inboxFilePath,
-  markPayRequestPaid, checkPayRequest
+  markPayRequestPaid, checkPayRequest,
+  routeTo, whoIs, fileInboxMedia, FILE_AS_LABELS, createFromChat, suggestPlace
 } from "../services/zqConcierge.js";
 import { startRequestAlerts } from "../services/zqRequestAlerts.js";
 
@@ -26,7 +27,15 @@ const PAY_COLOR = { sent: "orange", pending: "blue", paid: "green", failed: "red
 const col = n => mongoose.connection.collection(n);
 const fmt = d => d ? new Date(d).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Harare" }) : "-";
 const KIND = { question: ["Question", "blue"], need: ["Request (not sent)", "orange"], chat: ["Message", "gray"], reply: ["Reply", "green"],
-  media: ["Photo / file", "purple"], file: ["File sent", "green"], payment: ["Payment", "green"] };
+  media: ["Photo / file", "purple"], file: ["File sent", "green"], payment: ["Payment", "green"], note: ["Admin action", "teal"] };
+const QUICK_ASKS = [
+  ["🪪 ID photo", "Please send a clear photo of the front of your National ID. Only the ZimQuote team sees it."],
+  ["🚚 Truck + plate", "Please send a clear photo of your truck with the number plate showing."],
+  ["🏍️ You + bike", "Please send a photo of yourself with your motorbike, with the number plate showing."],
+  ["📍 Route", "Where must we collect from, and where must it be delivered? Please also tell us the day and time."],
+  ["📦 What & how much", "What exactly do you need (item, size, quantity) and in which area?"],
+  ["❓ Rider / truck / customer?", "Are you registering as a delivery rider, a truck owner, or do you need a service? Reply RIDER, TRUCK or CUSTOMER."]
+];
 
 export function registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat }) {
   startRequestAlerts();   // 🔔 every new request → WhatsApp to the alert numbers (services/zqRequestAlerts.js)
@@ -82,6 +91,20 @@ export function registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layou
         col("zq_payreq").find({ phone: p }).sort({ at: -1 }).limit(20).toArray()
       ]);
       if (thread?.unread) await col("zq_inbox_threads").updateOne({ _id: p }, { $set: { unread: 0 } });
+      const who = await whoIs(p).catch(() => ({}));
+      const recentTxt = msgs.filter(m => m.dir === "in" && !m.media && m.text && !/^(👆|💬) Tapped/.test(m.text) && Date.now() - new Date(m.at).getTime() < 48 * 3600 * 1000)
+        .slice(0, 5).reverse().map(m => m.text).join("\n").slice(0, 1200);
+      const sug = suggestPlace(recentTxt);
+      let route = { pickup: "", dropoff: "" };
+      try { const { parseWhatWhere } = await import("../services/bikerPlaces.js"); const r = parseWhatWhere(recentTxt.split("\n").find(l => /\bto\b|→|->/i.test(l)) || ""); route = { pickup: r.pickup || "", dropoff: r.dropoff || "" }; } catch (_) {}
+      const fileOpts = Object.entries(FILE_AS_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("");
+      const chips = [
+        who.truck ? `<a class="btn btn-sm btn-gray" href="/zq-admin/trucks/${who.truck._id}">🚚 Truck owner · ${esc(who.truck.status)}${who.truck.regNumber ? " · " + esc(who.truck.regNumber) : ""}</a>` : "",
+        who.rider ? `<a class="btn btn-sm btn-gray" href="/zq-admin/bikers/${who.rider._id}">🏍️ Rider${who.rider.active ? " · paid" : ""}${who.rider.riderKyc?.status ? " · ID " + esc(who.rider.riderKyc.status) : ""}</a>` : "",
+        who.seller ? `<a class="btn btn-sm btn-gray" href="/zq-admin/suppliers/${who.seller._id}">🏪 ${esc(who.seller.businessName || "Seller")}${who.seller.active ? " · paid" : ""}</a>` : "",
+        who.jobs ? `<a class="btn btn-sm btn-gray" href="/zq-admin/jobs?q=${esc(p)}">📦 ${who.jobs} open booking(s)</a>` : "",
+        who.quotes ? `<a class="btn btn-sm btn-gray" href="/zq-admin/quote-desk?tab=all&q=${esc(p)}">📝 ${who.quotes} open quote request(s)</a>` : ""
+      ].filter(Boolean).join(" ") || `<span class="muted">New to ZimQuote - not a rider, truck owner or seller yet.</span>`;
       const lastIn = thread?.lastInAt ? new Date(thread.lastInAt).getTime() : 0;
       const inWin = lastIn && Date.now() - lastIn < 23 * 3600 * 1000;
       const bubbles = msgs.slice().reverse().map(m => {
@@ -92,6 +115,9 @@ export function registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layou
             ${m.media?.file ? (m.media.image
               ? `<a href="/zq-admin/inbox/file/${esc(m.media.file)}" target="_blank"><img src="/zq-admin/inbox/file/${esc(m.media.file)}" style="max-width:260px;max-height:260px;border-radius:8px;display:block;margin-bottom:6px"></a>`
               : `<a class="btn btn-sm btn-gray" href="/zq-admin/inbox/file/${esc(m.media.file)}" target="_blank">📎 ${esc(m.media.name || "file")} (${Math.ceil((m.media.size || 0) / 1024)} KB)</a>`) : ""}
+            ${m.media?.file && !out ? (m.filedAs ? `<div style="font-size:12px;color:#166534;margin:4px 0">📁 Filed: ${esc(FILE_AS_LABELS[m.filedAs] || m.filedAs)}</div>`
+              : `<form method="POST" action="/zq-admin/inbox/${esc(p)}/file" style="display:flex;gap:6px;margin:6px 0;flex-wrap:wrap"><input type="hidden" name="file" value="${esc(m.media.file)}">
+                 <select name="as" style="font-size:12px;padding:4px"><option value="">📁 File this photo as…</option>${fileOpts}</select><button class="btn btn-sm btn-blue" style="padding:4px 10px">File</button></form>`) : ""}
             <div style="white-space:pre-wrap">${esc(m.text || "")}</div>
             <div class="muted" style="font-size:11px;margin-top:4px">${out ? `↩️ ${esc(m.by || "admin")}` : badge(kl, kc)} · ${fmt(m.at)}</div>
           </div></div>`;
@@ -105,13 +131,41 @@ export function registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layou
       <a class="btn btn-sm btn-gray" href="/zq-admin/quote-desk?tab=all&q=${esc(p)}">📝 Quote Desk</a>
       <form method="POST" action="/zq-admin/inbox/${esc(p)}/close" style="display:inline"><button class="btn btn-sm btn-gray">✔ Done</button></form>
     </div></div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><strong style="font-size:13px">On ZimQuote:</strong> ${chips}</div>
   <div style="background:#f8fafc;border-radius:10px;padding:10px;max-height:520px;overflow-y:auto" id="thread">${bubbles || `<p class="muted">No messages yet.</p>`}</div>
+</div>
+<div class="panel" style="border:2px solid #bfdbfe">
+  <h3>➡️ Put this in the right place</h3>
+  <p class="muted" style="margin-bottom:10px">Misplaced? Send them to the right sign-up, or turn the chat into a booking or a quote request. ${inWin ? "🟢 Inside 24 h - they get the real buttons." : "🟡 Outside 24 h - sign-ups go as a one-line template telling them what to reply."}</p>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+    ${[["triage", "❓ Ask: what is this for?"], ["rider", "🏍️ Start rider sign-up"], ["truck", "🚚 Start truck sign-up"], ["seller", "🏪 Send List-my-business"], ["quote", "📝 Send Request a Quote"], ["book", "⚡ Send Book a Service"]]
+      .map(([k, l]) => `<form method="POST" action="/zq-admin/inbox/${esc(p)}/route" style="display:inline"><input type="hidden" name="to" value="${k}"><button class="btn btn-sm btn-gray">${l}</button></form>`).join("")}
+    <a class="btn btn-sm btn-gray" href="/zq-admin/trucks/new?phone=${esc(p)}">✍️ Register truck myself</a>
+    <a class="btn btn-sm btn-gray" href="/zq-admin/bikers/new?phone=${esc(p)}">✍️ Register rider myself</a>
+  </div>
+  <form method="POST" action="/zq-admin/inbox/${esc(p)}/create" class="edit-form" style="background:#f8fafc;border-radius:10px;padding:12px">
+    <strong>Create from this chat</strong>${sug ? ` <span class="muted">· looks like a <b>${esc(sug.label)}</b></span>` : ""}
+    <div class="form-grid" style="margin-top:8px">
+      <div class="fg"><label>Make it a</label><select name="kind">
+        ${[["truck", "🚚 Truck booking (Jobs Desk)"], ["delivery", "🏍️ Delivery / biker (Jobs Desk)"], ["plumbing", "🔧 Plumber (Jobs Desk)"], ["electrical", "⚡ Electrician (Jobs Desk)"], ["quote", "📝 Quote request (Quote Desk)"]]
+          .map(([k, l]) => `<option value="${k}" ${(sug?.kind || "quote") === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="fg"><label>Pickup / from (truck, delivery)</label><input name="pickup" value="${esc(route.pickup)}" placeholder="e.g. Avondale"></div>
+      <div class="fg"><label>Drop-off / to</label><input name="dropoff" value="${esc(route.dropoff)}" placeholder="e.g. Ruwa"></div>
+      <div class="fg"><label>Area (plumber, electrician, quote)</label><input name="area" placeholder="e.g. Mabelreign, Harare"></div>
+      <div class="fg"><label>Truck size (optional)</label><input name="vehicle" placeholder="e.g. 5 ton / tipper"></div>
+      <div class="fg"><label>Customer name (optional)</label><input name="customerName"></div>
+    </div>
+    <div class="fg full"><label>Details (what they need)</label><textarea name="details" rows="3" required>${esc(recentTxt)}</textarea></div>
+    <button class="btn btn-green">Create &amp; tell the customer</button>
+    <small class="muted"> The customer gets the booking / request number on WhatsApp. Then price it on the Jobs Desk or Quote Desk as usual.</small>
+  </form>
 </div>
 <div class="panel edit-form">
   <h3>Reply on WhatsApp</h3>
   <p class="muted" style="margin-bottom:8px">${inWin ? "🟢 They messaged in the last 24 h - your reply arrives as a normal message with buttons." : "🟡 Outside the 24 h window - your reply goes as the approved update template (one line, no buttons). When they answer, the chat opens again."}</p>
   <form method="POST" action="/zq-admin/inbox/${esc(p)}/reply" enctype="multipart/form-data">
-    <div class="fg full"><textarea name="text" rows="4" maxlength="3000" placeholder="Type your reply… (for a file this is the caption)"></textarea></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${QUICK_ASKS.map(([l, t]) => `<button type="button" class="btn btn-sm btn-gray" style="padding:3px 9px;font-size:12px" data-t="${esc(t)}" onclick="var a=document.getElementById('rtext');a.value=(a.value?a.value+'\\n':'')+this.getAttribute('data-t');a.focus()">${esc(l)}</button>`).join("")}</div>
+    <div class="fg full"><textarea id="rtext" name="text" rows="4" maxlength="3000" placeholder="Type your reply… (for a file this is the caption)"></textarea></div>
     <div class="form-grid">
       <div class="fg"><label>Buttons under the message</label>
         <select name="buttons">
@@ -201,6 +255,33 @@ export function registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layou
     const p = await payBack(req.params.ref);
     await col("zq_payreq").updateOne({ ref: String(req.params.ref).toUpperCase(), status: { $ne: "paid" } }, { $set: { status: "cancelled", cancelledAt: new Date() } }).catch(() => {});
     res.redirect(`/zq-admin/inbox/${p}?success=${encodeURIComponent("Payment request cancelled.")}`);
+  });
+
+  // ➡️ Put people / messages in the right place
+  const back = (res, p, kind, msg) => res.redirect(`/zq-admin/inbox/${p}?${kind}=${encodeURIComponent(msg)}`);
+  router.post("/inbox/:phone/route", requireSupplierAdmin, async (req, res) => {
+    const p = normPhone(req.params.phone);
+    try {
+      const to = String(req.body?.to || "");
+      const how = await routeTo(p, to, { by: req.session?.adminUser || "admin" });
+      back(res, p, "success", how === "template" ? "Sent as a one-line template (outside 24 h) - they reply with the keyword to start." : "Sent - they now see the right buttons on WhatsApp. Their answers go to that flow, not this Inbox.");
+    } catch (err) { back(res, p, "error", err.message); }
+  });
+  router.post("/inbox/:phone/file", requireSupplierAdmin, async (req, res) => {
+    const p = normPhone(req.params.phone);
+    try {
+      if (!req.body?.as) throw new Error("Choose where the photo goes.");
+      const r = await fileInboxMedia(p, String(req.body.file || ""), String(req.body.as), { by: req.session?.adminUser || "admin" });
+      res.redirect(`/zq-admin/inbox/${p}?success=${encodeURIComponent(`Filed as ${r.label}${r.note}. Open: ${r.link}`)}`);
+    } catch (err) { back(res, p, "error", err.message); }
+  });
+  router.post("/inbox/:phone/create", requireSupplierAdmin, async (req, res) => {
+    const p = normPhone(req.params.phone);
+    try {
+      const b = req.body || {};
+      const r = await createFromChat(p, { kind: String(b.kind || ""), pickup: b.pickup, dropoff: b.dropoff, details: b.details, vehicle: b.vehicle, area: b.area, customerName: b.customerName, by: req.session?.adminUser || "admin" });
+      res.redirect(`${r.link}?success=${encodeURIComponent(`${r.ref} created from the Inbox - the customer was told on WhatsApp.`)}`);
+    } catch (err) { back(res, p, "error", err.message); }
   });
 
   router.post("/inbox/:phone/close", requireSupplierAdmin, async (req, res) => {

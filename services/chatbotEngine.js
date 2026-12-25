@@ -3694,7 +3694,13 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
         /\bZQ:[A-Z]/i.test(_ft) ||
         /^(?:hi\s+|hello\s+)?(?:zimquote\s+)?(?:bikers|trucks?)\b/i.test(_ft) ||
         /^(list my truck|hire a truck|truck hire|need a truck)[\s!.]*$/i.test(_ft) ||
-        /^(request a biker|become a rider|quote|join)[\s!.]*$/i.test(_ft);
+        /^(request a biker|become a rider|quote|join)[\s!.]*$/i.test(_ft) ||
+        // Website buttons / forms (zimqoute.co.zw): exact CTA texts and ready-made requests
+        // ("Hire a truck: …", "Book a plumber: …", "Request a quote:\n…") must reach their flow,
+        // not the first-time welcome menu.
+        /^(book a service|book an? (plumber|electrician)|send a parcel|request a quote|groceries|my bookings)[\s!.]*$/i.test(_ft) ||
+        /^(?:\p{Extended_Pictographic}\uFE0F?\s*)?(?:hire|book|need|request)\s+an?\s+(?:truck|van|lorry|tipper|plumber|electrician|biker|rider|delivery|quote)\s*[:\-\u2013]/iu.test(_ft) ||
+        /^(?:find|search)\s+(?:a\s+)?(?:boarding\s+)?schools?\b/i.test(_ft);
       if (!_ftTap && !_ftLink) {
         const [_sp0, _sc0] = await Promise.all([
           findSupplierByPhone(phone).catch(() => null),

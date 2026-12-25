@@ -134,11 +134,11 @@ ${subNav(status === "pending" ? "pending" : "list")}${flash(req)}
 ${subNav("new")}${flash(req)}
 <div class="panel edit-form" style="max-width:720px">
   <h3>🚚 Register a truck</h3>
-  <p class="muted" style="margin-bottom:14px">For owners who call or walk in. They can send the truck photo and ID on WhatsApp later (type <code>my truck</code>), then you approve.</p>
+  <p class="muted" style="margin-bottom:14px">For owners who call or walk in. They can send the truck photo and ID on WhatsApp later (type <code>my truck</code>), then you approve. Photos they already sent in the 💬 Inbox can be filed from the Inbox (📁 File this photo as…).</p>
   <form method="POST" action="/zq-admin/trucks/new">
     <div class="form-grid">
       <div class="fg"><label>Full name (as on ID) *</label><input name="name" required placeholder="Tafara Moyo"></div>
-      <div class="fg"><label>WhatsApp number *</label><input name="phone" required placeholder="0772 123 456"></div>
+      <div class="fg"><label>WhatsApp number *</label><input name="phone" required placeholder="0772 123 456" value="${esc(String(req.query.phone || "").replace(/[^\d+ ]/g, "").slice(0, 16))}"></div>
       <div class="fg"><label>Town</label><input name="city" value="Harare"></div>
       <div class="fg"><label>Truck size</label><select name="vehicle">${VEHICLES.map(v => `<option value="${v.code}">${v.icon} ${esc(v.label)}</option>`).join("")}</select></div>
       <div class="fg"><label>Number plate *</label><input name="regNumber" required placeholder="AEX 1234" style="text-transform:uppercase"></div>

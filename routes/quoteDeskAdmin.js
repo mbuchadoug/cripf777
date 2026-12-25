@@ -21,6 +21,7 @@ import {
   sendInvoice, recordPayment, recordCost, booksSummary, syncBooks
 } from "../services/quoteDesk.js";
 import { QUOTE_EDITOR_JS } from "./quoteEditorClient.js";
+import { suggestPlace, createFromChat } from "../services/zqConcierge.js";
 
 const isId = id => /^[a-f0-9]{24}$/i.test(String(id || ""));
 const money = n => `$${(Math.round((Number(n) || 0) * 100) / 100).toFixed(2)}`;
@@ -425,6 +426,26 @@ ${OPEN.includes(r.status) ? `<div class="panel"><h3>🔎 Suggested sellers <smal
     <button>📤 Send to selected</button></div>
   </form></div>` : ""}
 
+${OPEN.includes(r.status) ? await (async () => {
+  const sug = suggestPlace(r.text || "");
+  let rt = { pickup: "", dropoff: "" };
+  try { const { parseWhatWhere } = await import("../services/bikerPlaces.js"); const x = parseWhatWhere(String(r.text || "").split(/\r?\n/).find(l => /\bto\b|→|->/i.test(l)) || ""); rt = { pickup: x.pickup || "", dropoff: x.dropoff || "" }; } catch (_) {}
+  return `<details class="panel" ${sug ? "open" : ""} style="border:2px solid ${sug ? "#fdba74" : "#e2e8f0"}">
+  <summary style="cursor:pointer;font-weight:600">➡️ Wrong place? Move this to the Jobs Desk${sug ? ` <span style="color:#c2410c">- this looks like a <b>${esc(sug.label)}</b></span>` : ""}</summary>
+  <p class="muted" style="margin:8px 0">Truck hire, deliveries, plumber and electrician jobs are priced on the ✅ Jobs Desk. This creates the booking, tells the customer the new number on WhatsApp and closes this quote request.</p>
+  <form method="POST" action="/zq-admin/quote-desk/${id}/move" class="edit-form">
+    <div class="form-grid">
+      <div class="fg"><label>Move to</label><select name="kind">${[["truck", "🚚 Truck booking"], ["delivery", "🏍️ Delivery (biker)"], ["plumbing", "🔧 Plumber"], ["electrical", "⚡ Electrician"]].map(([k, l]) => `<option value="${k}" ${(sug?.kind || "truck") === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="fg"><label>Pickup / from</label><input name="pickup" value="${esc(rt.pickup)}" placeholder="needed for truck and delivery"></div>
+      <div class="fg"><label>Drop-off / to</label><input name="dropoff" value="${esc(rt.dropoff)}"></div>
+      <div class="fg"><label>Area</label><input name="area" value="${esc([r.area, r.city].filter(Boolean).join(", "))}"></div>
+      <div class="fg"><label>Truck size (optional)</label><input name="vehicle" placeholder="e.g. 5 ton / tipper"></div>
+    </div>
+    <div class="fg full"><label>Details</label><textarea name="details" rows="3">${esc(r.text || "")}</textarea></div>
+    <button class="btn btn-sm btn-green" onclick="return confirm('Create a Jobs Desk booking and close this quote request?')">➡️ Move &amp; tell the customer</button>
+  </form></details>`;
+})() : ""}
+
 <div class="panel"><h3>💬 Conversation</h3>
   <div style="max-height:520px;overflow-y:auto;padding:6px;border:1px solid #e2e8f0;border-radius:10px">${thread || "<p class='muted'>No messages yet.</p>"}</div>
   <form method="POST" action="/zq-admin/quote-desk/${id}/message" style="margin-top:10px">
@@ -447,6 +468,17 @@ ${OPEN.includes(r.status) ? `<div class="panel"><h3>🔎 Suggested sellers <smal
     const back = `/zq-admin/quote-desk/${req.params.id}`;
     try { if (!isId(req.params.id)) throw new Error("Bad id"); go(res, back, "success", (await fn(req)) || "Done."); }
     catch (e) { go(res, back, "error", e.message); }
+  });
+
+  act("move", async req => {
+    const r = await QuoteRequest.findById(req.params.id).lean();
+    if (!r) throw new Error("Request not found");
+    const b = req.body || {};
+    const by = req.session?.adminUser || "admin";
+    const out = await createFromChat(r.customerPhone, { kind: String(b.kind || ""), pickup: b.pickup, dropoff: b.dropoff, area: b.area, vehicle: b.vehicle,
+      details: `${String(b.details || r.text || "").trim()}\n(Moved from quote request ${qRef(r)})`, customerName: r.customerName || "", by });
+    await setStatus(r._id, "closed", { note: `Moved to Jobs Desk ${out.ref}` });
+    return `Moved to the Jobs Desk as ${out.ref} - the customer was told. Price it there: ${out.link}`;
   });
 
   act("send-sellers", async req => {
