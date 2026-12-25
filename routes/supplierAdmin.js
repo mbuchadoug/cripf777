@@ -17345,6 +17345,11 @@ router.get("/school-activity", requireSupplierAdmin, async (req, res) => {
       </select>
       <p style="font-size:11px;color:var(--muted);margin-top:4px">Inactive schools see a masked teaser and are told to reply <b>menu</b> and activate ($${SCHOOL_ANNUAL_PRICE}/year) to see the full number and reply. Active schools see the real number.</p>
 
+      <div id="saShowMsgWrap" style="margin-top:12px;padding:10px 12px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px">
+        <label style="font-size:13px;display:flex;align-items:flex-start;gap:8px;font-weight:600"><input type="checkbox" id="saShowMsg" style="margin-top:3px"/> 📖 Let the school read the enquiry - number masked on the notification</label>
+        <p style="font-size:11px;color:var(--muted);margin:4px 0 0 22px">Every school (🧪 trial too) sees the parent's message in the alert, with the number masked (077 *** **67) and a <b>View Enquiry</b> button. Fully activated schools tap it to see the number and reply; trial / inactive schools see the message and activate ($${SCHOOL_ANNUAL_PRICE}/year, EcoCash) to unlock the number. Saved under School Applications.</p>
+      </div>
+
       <div id="saViewsWrap" style="margin-top:14px">
         <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Add to view counter</label>
         <input id="saViews" type="number" min="0" max="500" value="1" style="width:120px;padding:9px 10px;border:1px solid var(--border);border-radius:8px;font-size:13px" />
@@ -17384,6 +17389,7 @@ router.get("/school-activity", requireSupplierAdmin, async (req, res) => {
   function saEsc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function saKindChange(){ var k=document.querySelector('input[name=saKind]:checked').value;
     document.getElementById('saViewsWrap').style.display=(k==='view')?'':'none';
+    document.getElementById('saShowMsgWrap').style.display=(k==='enquiry')?'':'none';
     document.getElementById('saNoteLbl').innerHTML = (k==='enquiry')
       ? 'Enquiry / note <span style="color:#dc2626">*</span>' : 'Note <span style="color:var(--muted);font-weight:400">(optional)</span>'; }
   function saCountRender(){ var n=Object.keys(SA_sel).length; document.getElementById('saCount').textContent=n;
@@ -17424,12 +17430,14 @@ router.get("/school-activity", requireSupplierAdmin, async (req, res) => {
     var note=document.getElementById('saNote').value.trim();
     if(!ids.length){ saAlert('Select at least one school.',false); return; }
     if(kind==='enquiry' && note.length<3){ saAlert('Type the enquiry / note to send.',false); return; }
-    if(!confirm('Send this '+(kind==='enquiry'?'enquiry':'profile-view alert')+' to '+ids.length+' school'+(ids.length===1?'':'s')+'?')) return;
+    var showMsg = kind==='enquiry' && document.getElementById('saShowMsg').checked;
+    if(!confirm('Send this '+(kind==='enquiry'?'enquiry':'profile-view alert')+' to '+ids.length+' school'+(ids.length===1?'':'s')+'?'+(showMsg?'\\n\\n📖 They read the message; the parent number is masked on the notification.':''))) return;
     var btn=document.getElementById('saSendBtn'); btn.disabled=true; var old=btn.textContent; btn.textContent='Sending…';
     var p=new URLSearchParams();
     p.set('kind',kind); p.set('note',note);
     p.set('visitorPhone',document.getElementById('saVisitor').value);
     p.set('contactMode',document.getElementById('saContactMode').value);
+    p.set('showMsg', showMsg?'1':'0');
     p.set('viewsToAdd',document.getElementById('saViews').value||'0');
     p.set('schoolIds',JSON.stringify(ids));
     fetch('/zq-admin/school-activity/send',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p.toString()})
@@ -17466,12 +17474,29 @@ router.post("/school-activity/send", requireSupplierAdmin, async (req, res) => {
     // contactMode: "auto" (default) = full number to ACTIVE schools, MASKED to
     // inactive ones; "mask" = always masked; "show" = always full.
     const contactMode = ["auto", "mask", "show"].includes(b.contactMode) ? b.contactMode : "auto";
+    // 📖 "Let the school read the enquiry - number masked on the notification".
+    // Each school gets an enquiry lead (services/schoolApplicationLeads.js) with the
+    // message visible and the number masked; activated schools open it in full,
+    // trial / inactive ones unlock the number by activating. Off = unchanged.
+    const showMsg = kind === "enquiry" && (b.showMsg === "1" || b.showMsg === "true");
 
     let sent = 0, failed = 0, masked = 0;
     for (const id of ids) {
       try {
         const school = await SP.findById(id).lean();
         if (!school) { failed++; continue; }
+        if (showMsg) {
+          const _L = await import("../services/schoolApplicationLeads.js");
+          await _L.createSchoolApplication({
+            schoolId: school._id, kind: "enquiry", enquiryType: "message",
+            message: note, parentPhone: visitor || "", source: "admin_activity", createdBy: "admin"
+          }, { notify: true, showMessage: true });
+          SP.findByIdAndUpdate(id, { $inc: { inquiries: 1 } }).catch(() => {});
+          if (visitor) masked++;
+          sent++;
+          await new Promise(r2 => setTimeout(r2, 1200));
+          continue;
+        }
         // 🧪 Trial schools (services/schoolApplicationLeads.js): enquiries become a
         // locked "View Enquiry" lead (masked preview + EcoCash activation); views
         // show a masked number. Paid / inactive schools work exactly as before.
@@ -17554,7 +17579,7 @@ router.post("/school-activity/send", requireSupplierAdmin, async (req, res) => {
         console.error("[SCHOOL ACTIVITY] send failed for", id, "-", err.message);
       }
     }
-    console.log(`[SCHOOL ACTIVITY] kind=${kind} mode=${contactMode} → sent ${sent}/${ids.length} (masked ${masked})`);
+    console.log(`[SCHOOL ACTIVITY] kind=${kind} mode=${contactMode}${showMsg ? " +read-message" : ""} → sent ${sent}/${ids.length} (masked ${masked})`);
     res.json({ ok: true, total: ids.length, sent, failed, masked });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });

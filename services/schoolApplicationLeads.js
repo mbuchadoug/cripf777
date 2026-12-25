@@ -497,6 +497,13 @@ export async function createSchoolApplication(data = {}, opts = {}) {
   const access = await _canOpen(lead, school);
   lead.lockedAtSend = !access.unlocked;
   await lead.save();
+  // 📖 "Show the message, mask the number" (admin choice): the school reads the
+  // enquiry straight away; the parent's number stays masked until the school is
+  // activated. Stored raw so no model change is needed (lean() reads return it).
+  if (opts.showMessage === true && kind === "enquiry") {
+    await SOA.updateOne({ _id: lead._id }, { $set: { showMessage: true } }, { strict: false });
+    try { lead.set("showMessage", true, { strict: false }); } catch (_) {}
+  }
 
   let notify = { sent: [], failed: [] };
   if (opts.notify !== false) notify = await notifySchoolOfApplication(lead._id);
@@ -515,7 +522,18 @@ export async function createSchoolApplication(data = {}, opts = {}) {
   return { lead: lead.toObject(), notify, access };
 }
 
+const _msgOpen = lead => _isEnq(lead) && lead?.showMessage === true && !!String(lead.message || "").trim();
 function _newCardText(school, lead) {
+  if (_msgOpen(lead)) {
+    return `💬 *New parent enquiry*\n\n` +
+      `🏫 ${schoolLabel(school, lead)}\n` +
+      `📝 ${_aboutLine(lead)}\n` +
+      (lead.parentPhone ? `📞 ${maskPhone(lead.parentPhone)}\n` : "") +
+      `🔖 Ref: ${lead.ref}\n` +
+      `📅 ${fmtWhen(lead.createdAt)}\n\n` +
+      `💬 "${_cut(lead.message, 700)}"\n\n` +
+      `Tap *View Enquiry* to reply to this parent.`;
+  }
   if (_isEnq(lead)) {
     return `💬 *New parent enquiry*\n\n` +
       `🏫 ${schoolLabel(school, lead)}\n` +
@@ -550,14 +568,15 @@ async function _notifyLeadToPhone(lead, school, phone) {
   // 2) Template with a View button (delivers any time)
   const tpl = enq ? ENQ_TEMPLATE : APP_TEMPLATE;
   if (!ok && tpl) {
-    try { await _sendTemplate(phone, tpl, [label, _aboutLine(lead), lead.ref, ts], [`sapp_open_${lead._id}`]); ok = true; channel = "template"; }
+    const about = _msgOpen(lead) ? `${_aboutLine(lead)}: "${_cut(lead.message, 240)}"${lead.parentPhone ? " · " + maskPhone(lead.parentPhone) : ""}` : _aboutLine(lead);
+    try { await _sendTemplate(phone, tpl, [label, about, lead.ref, ts], [`sapp_open_${lead._id}`]); ok = true; channel = "template"; }
     catch (e) { error = `${tpl}: ${_errText(e)}`; }
   }
   // 3) Approved fallback templates - the button card follows on their next message
   if (!ok && enq) {
     try {
       await _sendTemplate(phone, "school_new_enquiry", [label, lead.parentPhone ? maskPhone(lead.parentPhone) : "A parent",
-        `${_aboutLine(lead)} waiting - reply here to read it (Ref ${lead.ref})`, ts]);
+        _msgOpen(lead) ? `${_cut(lead.message, 600)} (Ref ${lead.ref} - reply here to answer this parent)` : `${_aboutLine(lead)} waiting - reply here to read it (Ref ${lead.ref})`, ts]);
       ok = true; channel = "enquiry_template"; pending = true;
     } catch (e) { error += ` | school_new_enquiry: ${_errText(e)}`; }
   }
@@ -742,10 +761,12 @@ function _lockedText(school, lead) {
     (lead.parentName ? `👪 ${enq ? "From" : "Parent"}: ${maskName(lead.parentName)}\n` : "") +
     (lead.parentPhone ? `📞 Contact: ${maskPhone(lead.parentPhone)}\n` : "") +
     (lead.parentEmail ? `✉️ Email: ${maskEmail(lead.parentEmail)}\n` : "") +
-    (enq && lead.message ? `💬 Message: 🔒 ${_wordCount(lead.message)} words waiting\n` : "") +
+    (enq && lead.message ? (_msgOpen(lead) ? `💬 Message: ${_cut(lead.message, 500)}\n` : `💬 Message: 🔒 ${_wordCount(lead.message)} words waiting\n`) : "") +
     `📅 Received: ${fmtWhen(lead.createdAt)}\n` +
     `${DIV}\n` +
-    (enq
+    (_msgOpen(lead)
+      ? `Activate your school plan to see this parent's number and reply - plus every enquiry and application after it.\n\n`
+      : enq
       ? `Activate your school plan to read this message and see the parent's number so you can reply - plus every enquiry and application after it.\n\n`
       : `Activate your school plan to open this application in full - the parent's number, every detail and the PDF to download - plus every application after it.\n\n`) +
     `💳 *$${UNLOCK_PRICE} / year* · pay with EcoCash · opens straight away`;
