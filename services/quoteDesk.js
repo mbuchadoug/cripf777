@@ -1048,14 +1048,39 @@ export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimq
         address: process.env.ZQ_QUOTE_ADDRESS || `WhatsApp ${displayPhone(BOT())}\nzimquote.co.zw`,
         _id: String(req._id), status: "quotation"
       };
-  const { generatePDF } = await import("../routes/twilio_biz.js");
-  const { filename } = await generatePDF({
-    type: "quote", number, date: new Date(),
-    billingTo: `${req.customerName ? req.customerName + "\n" : ""}${displayPhone(req.customerPhone)}\nRequest ${qRef(req)}`,
-    notes: [draft ? "PREVIEW - not sent yet. The final quotation number is given when it is sent." : "", notes, "Valid for 7 days. Prices subject to availability."].filter(Boolean).join("\n"),
-    items: lines.map(l => ({ item: l.item, qty: Number(l.qty) || 1, unit: Number(l.unit) || 0, total: Number(l.total) || 0 })),
-    bizMeta
-  });
+  // New branded A4 quotation (services/zqQuotePdf.js). Any problem → the classic PDF below.
+  let filename = null;
+  if (String(process.env.ZQ_QUOTE_PDF || "branded").toLowerCase() !== "classic") {
+    try {
+      const { renderQuotePdf } = await import("./zqQuotePdf.js");
+      const site = process.env.ZQ_QUOTE_WEBSITE || "zimqoute.co.zw";
+      const brand = plain ? "plain" : kind === "seller" ? "seller" : "zimquote";
+      const fromLines = brand === "seller"
+        ? [[sp?.location?.area, sp?.location?.city].filter(Boolean).join(", "), sellerEntry?.sellerPhoneShared && sp?.phone ? `Tel: ${displayPhone(sp.phone)}` : "", "Quoted via ZimQuote"]
+        : brand === "zimquote"
+        ? [`WhatsApp ${displayPhone(BOT())}`, site, ...String(process.env.ZQ_QUOTE_ADDRESS || "Harare, Zimbabwe").split(/\n|\|/)]
+        : [];
+      ({ filename } = await renderQuotePdf({
+        number, date: new Date(), validDays: Number(process.env.ZQ_QUOTE_VALID_DAYS) || 7, draft: !!draft, brand,
+        botDisplay: displayPhone(BOT()),
+        from: { name: brand === "seller" ? sellerLabel : "ZimQuote", lines: fromLines.filter(Boolean) },
+        to: { name: req.customerName || "", phone: displayPhone(req.customerPhone), area: [req.area, req.city].filter(Boolean).join(", "), ref: qRef(req) },
+        summary: String(req.text || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean)[0] || "",
+        items: lines.map(l => ({ item: l.item, qty: Number(l.qty) || 1, unit: Number(l.unit) || 0, total: Number(l.total) || 0 })),
+        notes: String(notes || "").split(/\r?\n/)
+      }));
+    } catch (e) { console.warn("[QDESK] branded quote PDF failed - using the classic layout:", e.message); filename = null; }
+  }
+  if (!filename) {
+    const { generatePDF } = await import("../routes/twilio_biz.js");
+    ({ filename } = await generatePDF({
+      type: "quote", number, date: new Date(),
+      billingTo: `${req.customerName ? req.customerName + "\n" : ""}${displayPhone(req.customerPhone)}\nRequest ${qRef(req)}`,
+      notes: [draft ? "PREVIEW - not sent yet. The final quotation number is given when it is sent." : "", notes, "Valid for 7 days. Prices subject to availability."].filter(Boolean).join("\n"),
+      items: lines.map(l => ({ item: l.item, qty: Number(l.qty) || 1, unit: Number(l.unit) || 0, total: Number(l.total) || 0 })),
+      bizMeta
+    }));
+  }
   if (!SITE()) throw new Error("SITE_URL is not set - the PDF link can't be built.");
   const pdfUrl = `${SITE()}/docs/generated/quotes/${filename}`;
   const quote = {

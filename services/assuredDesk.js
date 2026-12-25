@@ -1547,6 +1547,100 @@ async function _isBiker(phone) {
   } catch (_) { return false; }
 }
 
+// ── Website bookings ─────────────────────────────────────────────────────────
+// The tools on zimqoute.co.zw open WhatsApp with one ready message, e.g.
+//   Hire a truck: 3-bedroom house furniture     Book a plumber: geyser leaking
+//   Size: 4 - 8 ton truck                       Where: Mabelreign, Harare
+//   Pickup: Avondale, Harare                    When: Today
+//   Drop-off: Ruwa                              Page: Plumbing cost calculator
+//   When: Saturday morning
+//   Page: Truck hire cost calculator
+// "Request a biker: Parcel, CBD to Avondale" (the older delivery widget) too.
+// The booking is created straight away (same as typing the steps) and the
+// admins are alerted as usual. Anything missing → the normal steps ask for it.
+const WEB_BOOK_RE = /^\s*(?:\p{Extended_Pictographic}\uFE0F?\s*)?(hire\s+a\s+(?:truck|van|lorry|tipper)|book\s+a\s+(?:truck|van|lorry|tipper)|book\s+an?\s+(?:plumber|electrician)|(?:request|book|need)\s+a\s+(?:biker|rider|delivery))\s*[:\-–]\s*([\s\S]{3,})$/iu;
+
+function _webLines(body) {
+  const kv = {}, text = [];
+  for (const l of String(body || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean).slice(0, 30)) {
+    const m = l.match(/^([A-Za-z][A-Za-z \-]{1,16})\s*:\s*(.*)$/);
+    if (m && m[2].trim()) { kv[m[1].trim().toLowerCase().replace(/[\s-]+/g, " ")] = oneLine(m[2]).slice(0, 200); continue; }
+    if (!m) text.push(oneLine(l));
+  }
+  return { kv, text };
+}
+const _pick1 = (kv, ...keys) => { for (const k of keys) if (kv[k]) return kv[k]; return ""; };
+
+async function _webBooking(from, raw) {
+  const m = raw.match(WEB_BOOK_RE);
+  if (!m) return false;
+  const what = m[1].toLowerCase();
+  const kind = /truck|van|lorry|tipper/.test(what) ? "truck"
+    : /plumber/.test(what) ? "plumbing"
+    : /electrician/.test(what) ? "electrical" : "delivery";
+  if (kind === "delivery" && (!deliveryEnabled() || String(process.env.ZQ_BIKER_MODE || "desk").toLowerCase() === "riders")) return false; // riders marketplace takes it
+  const { kv, text } = _webLines(m[2]);
+  const when = _pick1(kv, "when", "date", "time");
+  const page = _pick1(kv, "page", "website", "source") || (kind === "delivery" ? kv.from || "" : "");
+  const tail = [when && `When: ${when}`, page && `🌐 Website: ${page}`].filter(Boolean);
+  await _set(from, "zqa", null);
+  await _set(from, "zqaAdm", null);
+
+  if (kind === "truck") {
+    let pickup = _pick1(kv, "pickup", "pick up", "collect from", "load at");
+    let dropoff = _pick1(kv, "drop off", "dropoff", "deliver to", "to");
+    const first = text[0] || "";
+    if (!pickup) {
+      const r = first.match(/^(?:.*?,\s*)?(?:from\s+)?(.{2,80}?)\s+(?:to|→|->)\s+(.{2,80})$/i);
+      if (r) { pickup = r[1].trim(); dropoff = dropoff || r[2].trim(); }
+    }
+    const sizeTxt = _pick1(kv, "size", "truck", "vehicle");
+    const vehicle = vehicleFromText(sizeTxt) || (sizeTxt && !/not sure|any/i.test(sizeTxt) ? cut(sizeTxt, 40) : "") || vehicleFromText(text.join(" ")) || "";
+    const load = [_pick1(kv, "load", "goods", "what"), ...text].filter(Boolean).join(" · ");
+    if (!pickup) {
+      // Ask the route, keep what we know
+      await _set(from, "zqa", { k: "truck", s: "from", d: { vehicle } });
+      return _say(from, `🚚 *Truck / Van Hire*${vehicle ? `\n${vehicleLabel(vehicle)}` : ""}${load ? `\n📦 ${cut(load, 200)}` : ""}
+
+📍 *From where to where?*
+e.g. _Avondale to Ruwa_${_cancelHint}`);
+    }
+    return _submit(from, { k: "truck" }, { pickup: cut(pickup, 160), dropoff: cut(dropoff, 160), vehicle, source: "website",
+      details: cut([load || "Truck hire", ...tail].join("\n"), 1200) });
+  }
+
+  if (kind === "plumbing" || kind === "electrical") {
+    const job = [_pick1(kv, "problem", "job", "what", "need"), ...text].filter(Boolean).join(" · ");
+    const area = _pick1(kv, "where", "area", "location", "suburb", "address");
+    if (!job) return _startFlow(from, kind);
+    if (!area) {
+      await _set(from, "zqa", { k: kind, s: "where", d: { what: cut([job, ...tail].join("\n"), 1200) } });
+      return _say(from, `${KINDS[kind].icon} *${cut(job, 160)}*
+
+📍 *Where is the job, and when?*
+e.g. _Mabelreign, today afternoon_${_cancelHint}`);
+    }
+    return _submit(from, { k: kind }, { details: cut([job, ...tail].join("\n"), 1200), area: cut([area, when].filter(Boolean).join(", "), 160), source: "website" });
+  }
+
+  // delivery
+  let pickup = _pick1(kv, "pickup", "pick up", "collect from");
+  let dropoff = _pick1(kv, "drop off", "dropoff", "deliver to", "to");
+  let task = _pick1(kv, "what", "item", "parcel");
+  if (!pickup || !dropoff) {
+    try {
+      const { parseWhatWhere } = await import("./bikerPlaces.js");
+      const r = parseWhatWhere(text.join(", "));
+      if (r.pickup && r.dropoff) { pickup = pickup || r.pickup; dropoff = dropoff || r.dropoff; task = task || r.task; }
+    } catch (_) {}
+  }
+  if (!pickup || !dropoff) return _startFlow(from, "delivery");
+  const city = _pick1(kv, "city", "town");
+  const est = _pick1(kv, "estimate");
+  return _submit(from, { k: "delivery" }, { pickup: cut(pickup, 160), dropoff: cut(dropoff, 160), source: "website",
+    details: cut([task && !/^delivery$/i.test(task) ? task : "Delivery", city && `Town: ${city}`, est && `Website estimate: ${est}`, ...tail].filter(Boolean).join("\n"), 1200) });
+}
+
 export async function handleAssuredMessage({ from, action }) {
   const raw = typeof action === "string" ? action.trim() : "";
   if (!raw || raw === "__document_uploaded__" || raw.startsWith("__")) return false;
@@ -1559,6 +1653,13 @@ export async function handleAssuredMessage({ from, action }) {
   if (lower.startsWith("zqa_")) {
     try { return (await _route(from, lower)) !== false; }
     catch (e) { console.error("[ASSURED] route", lower, e.message); await _say(from, "⚠️ Something went wrong - please try again."); return true; }
+  }
+
+  // Ready-made booking from a zimqoute.co.zw page ("Hire a truck: …", "Book a plumber: …",
+  // "Request a biker: …"). Always starts fresh, even in the middle of another step.
+  if (!btn && WEB_BOOK_RE.test(raw)) {
+    try { if (await _webBooking(from, raw)) return true; }
+    catch (e) { console.error("[ASSURED] web booking", e.message); }
   }
 
   // Any other button / link: leave our flows, let the engine handle it
