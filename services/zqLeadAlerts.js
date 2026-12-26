@@ -67,6 +67,31 @@ export const ALERT_TEMPLATES = {
     button: "See Visitor",
     example: ["Tino Plumbing", "077 XXX XX18", "Facebook", "25 Dec, 17:52"]
   },
+  // ── Quote Desk: documents reach customers OUTSIDE the 24h window, PDF attached + buttons ──
+  zq_quotation_ready: {
+    isNew: true, header: "DOCUMENT", use: "Quote Desk · quotation PDF + Accept & Pay / Ask a question / No thanks (any time)",
+    body: "Your quotation {{1}} is ready.\nFrom: {{2}}\nTotal: {{3}}\nRequest: {{4}}\nThe quotation PDF is attached. Tap a button below to accept and pay, ask a question or say no thanks. This is an automated message from ZimQuote.",
+    buttons: ["Accept & Pay", "Ask a question", "No thanks"],
+    example: ["QT-000009", "ZimQuote", "$400.00", "QR-7330F"]
+  },
+  zq_document_ready: {
+    isNew: true, header: "DOCUMENT", use: "Quote Desk · invoice / receipt PDF + Message us (any time)",
+    body: "Your {{1}} from ZimQuote is ready.\nReference: {{2}}\nAmount: {{3}}\nThe document is attached. Tap Message us below if you have any questions. This is an automated message from ZimQuote.",
+    buttons: ["Message us"],
+    example: ["invoice INV-000012", "QR-7330F", "$400.00"]
+  },
+  zq_customer_update: {
+    isNew: true, use: "Quote Desk · any other update (messages, seller prices, contacts) - tap to see it",
+    body: "You have a new update on ZimQuote.\nReference: {{1}}\nUpdate: {{2}}\nTap View update below to see it and reply. This is an automated message from ZimQuote.",
+    button: "View update",
+    example: ["QR-7330F", "A seller sent a price for your request."]
+  },
+  zq_admin_alert: {
+    isNew: true, use: "Admins · every new quote / booking / biker / truck request and customer reply (any time)",
+    body: "New ZimQuote activity needs your attention.\nType: {{1}}\nDetails: {{2}}\nReference: {{3}}\nTap Open below to act on it. This is an automated alert from ZimQuote.",
+    button: "Open",
+    example: ["New quote request", "0771 472 618 · Harare · 20 bags of cement", "QR-7330F"]
+  },
   school_enquiry_waiting: {
     use: "Schools · enquiry waiting (older, school-only)",
     body: "New parent enquiry received on ZimQuote.\nSchool: {{1}}\nAbout: {{2}}\nReference: {{3}}\nReceived: {{4}}\nTap View Enquiry below to read it. This is an automated alert from ZimQuote.",
@@ -90,7 +115,9 @@ export const ALERT_TEMPLATES = {
   school_profile_view:             { existing: true, use: "Schools · fallback profile view (no button)" },
   supplier_new_request_v2:         { existing: true, use: "Sellers · requests; also the trial teaser fallback (2 buttons)" },
   supplier_link_opened:            { existing: true, use: "Sellers · profile view fallback (no button)" },
-  supplier_link_opened_with_phone: { existing: true, use: "Sellers · profile view with number (paid)" }
+  supplier_link_opened_with_phone: { existing: true, use: "Sellers · profile view with number (paid)" },
+  zq_ride_update:                  { existing: true, use: "Jobs Desk / bikers / trucks · one-line update; last fallback for admin + customer alerts" },
+  zq_quote_update:                 { existing: true, use: "Quote Desk · older one-line update (fallback)" }
 };
 
 // ── WABA id (same lookup as the Broadcast page) ──────────────────────────────
@@ -147,8 +174,9 @@ export async function isApproved(name) {
 export async function usable(name) { return (await isApproved(name)) !== false; }
 
 // ── send ─────────────────────────────────────────────────────────────────────
-export async function sendTemplate(to, name, vars = [], payloads = []) {
+export async function sendTemplate(to, name, vars = [], payloads = [], header = null) {
   const components = [];
+  if (header?.link) components.push({ type: "header", parameters: [{ type: "document", document: { link: header.link, filename: String(header.filename || "document.pdf").slice(0, 120) } }] });
   if (vars.length) components.push({ type: "body", parameters: vars.map(v => ({ type: "text", text: cut(oneLine(v) || "-", 900) })) });
   payloads.forEach((p, i) => components.push({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: String(p) }] }));
   await axios.post(`https://graph.facebook.com/${V}/${PNID()}/messages`,
@@ -162,7 +190,7 @@ export async function sendFirst(to, attempts = []) {
   for (const a of attempts) {
     if (!a?.name) continue;
     if (!(await usable(a.name))) { error += ` | ${a.name}: not approved`; continue; }
-    try { await sendTemplate(to, a.name, a.vars || [], a.payloads || []); return { ok: true, name: a.name, error: "" }; }
+    try { await sendTemplate(to, a.name, a.vars || [], a.payloads || [], a.header || null); return { ok: true, name: a.name, error: "" }; }
     catch (e) { error += ` | ${a.name}: ${errText(e)}`; }
   }
   return { ok: false, name: "", error: error.replace(/^ \| /, "") };
@@ -174,10 +202,10 @@ export async function submitTemplate(name) {
   if (!t || !t.body) throw new Error("This template can't be submitted from here.");
   const id = await wabaId();
   if (!id) throw new Error("Could not find your WhatsApp Business Account id. Set WHATSAPP_BUSINESS_ACCOUNT_ID in .env and restart.");
-  const components = [
-    { type: "BODY", text: t.body, example: { body_text: [t.example] } },
-    { type: "BUTTONS", buttons: [{ type: "QUICK_REPLY", text: t.button }] }
-  ];
+  const components = [];
+  if (t.header === "DOCUMENT") components.push({ type: "HEADER", format: "DOCUMENT", example: { header_handle: [await _sampleHandle()] } });
+  components.push({ type: "BODY", text: t.body, example: { body_text: [t.example] } });
+  components.push({ type: "BUTTONS", buttons: (t.buttons || [t.button]).map(b => ({ type: "QUICK_REPLY", text: b })) });
   try {
     const r = await axios.post(`https://graph.facebook.com/${V}/${id}/message_templates`,
       { name, language: "en", category: "UTILITY", components },
@@ -185,6 +213,62 @@ export async function submitTemplate(name) {
     clearStatusCache();
     return r.data?.status || "PENDING";
   } catch (e) { throw new Error(errText(e)); }
+}
+
+// A DOCUMENT header needs a sample file uploaded to Meta (Resumable Upload API).
+async function _appId() {
+  if (process.env.META_APP_ID || process.env.WHATSAPP_APP_ID) return process.env.META_APP_ID || process.env.WHATSAPP_APP_ID;
+  try {
+    const r = await axios.get(`https://graph.facebook.com/${V}/debug_token`, { params: { input_token: TOKEN(), access_token: TOKEN() }, timeout: 10000 });
+    return r.data?.data?.app_id ? String(r.data.data.app_id) : null;
+  } catch (_) { return null; }
+}
+async function _samplePdf() {
+  try {
+    const PDFDocument = (await import("pdfkit")).default;
+    return await new Promise((resolve, reject) => {
+      const d = new PDFDocument({ size: "A4", margin: 50 }); const parts = [];
+      d.on("data", c => parts.push(c)); d.on("end", () => resolve(Buffer.concat(parts))); d.on("error", reject);
+      d.fontSize(22).text("ZimQuote - Quotation", { align: "left" }).moveDown();
+      d.fontSize(12).text("QT-000009 · Request QR-7330F").moveDown().text("20 bags of cement x $20.00 = $400.00").moveDown().fontSize(14).text("Total: $400.00");
+      d.end();
+    });
+  } catch (_) {
+    return Buffer.from("%PDF-1.1\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 144]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF");
+  }
+}
+async function _sampleHandle() {
+  const app = await _appId();
+  if (!app) throw new Error("Meta needs a sample PDF for this template and the app id couldn't be found. Set META_APP_ID in .env, or create it in WhatsApp Manager (Header: Document, upload any PDF) using the text shown on this page.");
+  const pdf = await _samplePdf();
+  try {
+    const s = await axios.post(`https://graph.facebook.com/${V}/${app}/uploads`, null,
+      { params: { file_name: "zimquote-quotation.pdf", file_length: pdf.length, file_type: "application/pdf", access_token: TOKEN() }, timeout: 20000 });
+    const up = await axios.post(`https://graph.facebook.com/${V}/${s.data.id}`, pdf,
+      { headers: { Authorization: `OAuth ${TOKEN()}`, file_offset: "0", "Content-Type": "application/pdf" }, timeout: 30000, maxBodyLength: Infinity });
+    if (!up.data?.h) throw new Error("no handle returned");
+    return up.data.h;
+  } catch (e) {
+    throw new Error(`Uploading the sample PDF to Meta failed (${errText(e)}). Create it in WhatsApp Manager instead: Header = Document, upload any PDF, then paste the text shown on this page.`);
+  }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ADMINS - alerts that reach them any time (inside 24h: normal message; outside: template)
+// ═════════════════════════════════════════════════════════════════════════════
+export async function inWindow(phone) {
+  try { const m = await import("./assuredDesk.js"); return !!(await m.inWindow(intl(phone))); } catch (_) { return false; }
+}
+/**
+ * One admin alert outside the 24h window: zq_admin_alert [type, details, ref] with an Open
+ * button (payload = what the in-window message's main button would do), then the approved
+ * one-line zq_ride_update as the last resort. → { ok, name, error }
+ */
+export async function adminAlertTemplate(to, { type = "ZimQuote activity", details = "", ref = "", payload = "" } = {}) {
+  return sendFirst(to, [
+    { name: "zq_admin_alert", vars: [cut(oneLine(type), 120) || "ZimQuote activity", cut(oneLine(details), 700) || "-", cut(oneLine(ref), 60) || "-"], payloads: [payload || "qda_desk"] },
+    { name: process.env.ZQ_ASSURED_TEMPLATE || "zq_ride_update", vars: [cut(oneLine(ref || type), 60) || "ZimQuote", cut(oneLine(`${type} · ${details}`), 900)] }
+  ]);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

@@ -17,7 +17,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import mongoose from "mongoose";
 
-export const REQUEST_ALERTS_VERSION = "v2026-12-24";
+export const REQUEST_ALERTS_VERSION = "v2026-12-26";
 const col = n => mongoose.connection.collection(n);
 const cut = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 const intl = p => { let d = String(p || "").replace(/\D+/g, ""); if (d.startsWith("0") && d.length === 10) d = "263" + d.slice(1); return d; };
@@ -121,6 +121,15 @@ export async function sendRequestAlert(src, d) {
     try {
       if (src.dedupe === "assured" && assured.includes(p)) continue;          // Book a Service already alerted this phone
       if (src.dedupe === "inwindow" && await _inWindow(p)) continue;           // the flow's own text reached them
+      // Outside 24h → zq_admin_alert (Open button), else the one-line template via notifyAny
+      if (!(await _inWindow(p))) {
+        try {
+          const { adminAlertTemplate } = await import("./zqLeadAlerts.js");
+          const payload = src.key === "quote" ? `qda_open_${d._id}` : src.key === "job" ? `zqa_av_${d._id}` : "main_menu_back";
+          const r = await adminAlertTemplate(p, { type: title, details: `${detail} · ${url}`, ref: d.ref || d.reference || "", payload });
+          if (r.ok) { sent.push(`${p}:${r.name}`); continue; }
+        } catch (_) {}
+      }
       const how = await notifyAny(p, { text, buttons: null, ref: cut(title.replace(/^\S+\s/, ""), 60), line });
       sent.push(`${p}:${how}`);
     } catch (e) { console.warn("[REQUEST ALERT] send", p, e.message); }

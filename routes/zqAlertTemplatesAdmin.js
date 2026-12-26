@@ -23,7 +23,7 @@ export function registerZqAlertTemplatesAdminRoutes(router, { requireSupplierAdm
         return `<tr>
           <td><code>${esc(name)}</code>${t.isNew ? ` ${badge("new", "blue")}` : ""}<br><small class="muted">${esc(t.use || "")}</small></td>
           <td>${badge(status, COLORS[status] || "gray")}${s?.reason && s.reason !== "NONE" ? `<br><small class="muted">${esc(s.reason)}</small>` : ""}${s?.category ? `<br><small class="muted">${esc(s.category)}</small>` : ""}</td>
-          <td style="max-width:420px">${t.body ? `<pre style="white-space:pre-wrap;font-size:12px;margin:0;background:#f8fafc;padding:8px;border-radius:6px">${esc(t.body)}</pre><small class="muted">Button: ${esc(t.button)} · Utility · English</small>` : `<small class="muted">Already live - managed in WhatsApp Manager</small>`}</td>
+          <td style="max-width:420px">${t.body ? `<pre style="white-space:pre-wrap;font-size:12px;margin:0;background:#f8fafc;padding:8px;border-radius:6px">${esc(t.body)}</pre><small class="muted">${t.header === "DOCUMENT" ? "Header: 📄 Document (the PDF) · " : ""}Button${(t.buttons || []).length > 1 ? "s" : ""}: ${esc((t.buttons || [t.button]).join(" · "))} · Utility · English</small>` : `<small class="muted">Already live - managed in WhatsApp Manager</small>`}</td>
           <td>${canSubmit ? `<form method="POST" action="/zq-admin/alert-templates/submit" onsubmit="return confirm('Submit ${esc(name)} to Meta for approval?')"><input type="hidden" name="name" value="${esc(name)}"><button class="btn btn-sm btn-blue">📤 Submit to Meta</button></form>` : ""}</td>
         </tr>`;
       }).join("");
@@ -31,7 +31,8 @@ export function registerZqAlertTemplatesAdminRoutes(router, { requireSupplierAdm
 <div class="panel">
   <div class="panel-head"><h3>📨 Alert templates <small class="muted" style="font-weight:400">(enquiries &amp; profile views for schools and sellers)</small></h3>
     <form method="POST" action="/zq-admin/alert-templates/refresh"><button class="btn btn-sm btn-gray">↻ Refresh status</button></form></div>
-  <p class="muted" style="margin:0 0 12px">Two new templates - <code>zq_enquiry_alert</code> and <code>zq_view_alert</code> - serve schools <b>and</b> sellers. Until they show <b>APPROVED</b>, alerts automatically use the older approved templates, so nothing stops working. Approval usually takes a few minutes to a few hours.</p>
+  <p class="muted" style="margin:0 0 12px"><b>Quote Desk:</b> <code>zq_quotation_ready</code> sends the quotation PDF with Accept &amp; Pay / Ask a question / No thanks to customers any time; <code>zq_document_ready</code> does invoices and receipts; <code>zq_customer_update</code> covers every other update; <code>zq_admin_alert</code> reaches admins any time with an Open button.<br>
+  <b>Schools &amp; sellers:</b> <code>zq_enquiry_alert</code> and <code>zq_view_alert</code> serve schools <b>and</b> sellers. Until they show <b>APPROVED</b>, alerts automatically use the older approved templates, so nothing stops working. Approval usually takes a few minutes to a few hours.</p>
   <div style="overflow-x:auto"><table><thead><tr><th>Template</th><th>Status</th><th>Text</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
 </div>`));
     } catch (err) { res.send(layout("Alert Templates", `<div class="alert red">Error: ${esc(err.message)}</div>`)); }

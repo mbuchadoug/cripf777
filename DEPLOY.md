@@ -1,84 +1,119 @@
-# One "View Enquiry" alert for schools and sellers
+# Quotations and admin alerts that arrive outside the 24-hour window
 
-Server: `/var/www/cripf777` · pm2 app `cripfcnt`. No new packages. No new `.env` keys are needed; the page uses the WABA id the Broadcast page already finds.
+Server: `/var/www/cripf777` · pm2 app `cripfcnt`. No new packages.
 
 ## What changes
+**Customers, when they haven't messaged in 24 h:**
+* **Quotation:** arrives exactly like your second screenshot. The **PDF is attached**, with **Accept & Pay** (or 💳 Pay when you add a pay button), **Ask a question** and **No thanks** (template `zq_quotation_ready`).
+* **Invoice / receipt:** PDF attached plus **Message us** (`zq_document_ready`).
+* **Messages, seller prices and contacts:** a short update with a **View update** button. Tapping it delivers the full message with its buttons (`zq_customer_update`).
+* **The seller-question template** ("A seller needs more details… Their question: Your quotation…") is **never used for customers again**.
 
-The same rule now applies to **🏫 School Activity** and **👁 Profile Activity** enquiries.
+**Admins (0771446827 and the other admin numbers), when they're outside 24 h:**
+* **Every alert** comes as `zq_admin_alert` with an **Open** button. This covers new quote requests, customer replies, accepted / declined quotes, seller prices, Jobs Desk bookings (biker, truck, plumber, electrician) and biker requests.
+* **Open** does what the main button would do: open the request, set the price, and so on.
+* **Inside 24 h** nothing changes: you get the normal message with all its buttons.
 
-**You choose, per send:**
-* **Message:** 📖 *Open* (they read it in the alert) or 🔒 *Hidden* ("tap View Enquiry to read it").
-* **Number:** *Auto* or *🎁 Full to everyone* (a free sample).
-  * **Auto:** the **full** number goes to paid / activated accounts. 🧪 Trial and inactive accounts get it **masked** as `077 XXX XX18`.
-  * **🎁 Full to everyone:** this one enquiry opens fully, even for a trial account.
+**Until a new template shows APPROVED,** each send falls back to the next one that's already live, so nothing goes silent:
+* **Quotation:** `zq_quotation_ready` → queue + `zq_customer_update` → `zq_quote_update` → `zq_ride_update`
+* **Admin:** `zq_admin_alert` → `zq_ride_update` (what reaches you today)
 
-**Every alert carries a 💬 View Enquiry button:**
-* **Paid / activated:** the full enquiry with the number and a wa.me chat link.
-* **Trial / inactive:** the masked card plus **🔓 Activate & View**, at the same prices as today:
-  * **Schools:** $100 / year
-  * **Sellers:** $10 / month or $80 / year
-  * Payment is EcoCash / OneMoney.
-* **After paying:** schools open the enquiry in full. Sellers get the full enquiry replayed automatically.
+## Step 1: submit the 4 templates
+Open **Admin → 📨 Alert Templates** and click **📤 Submit to Meta** on each of these:
+* `zq_quotation_ready`
+* `zq_document_ready`
+* `zq_customer_update`
+* `zq_admin_alert`
 
-**Seller profile views (Profile Activity):** unpaid sellers get the masked visitor and a **See Visitor → Activate** button. This starts once `zq_view_alert` is approved; until then the old alert is used.
+The two PDF templates need a sample PDF. The page uploads one for you, using the app id it reads from your token. If Meta refuses that upload, create those two in WhatsApp Manager by hand, using the texts below (Header = **Document**, upload any PDF).
 
-**Masks** no longer use `*`. WhatsApp was turning `077 *** **18` into bold, so it showed `077 * **18`. Masks are now `077 XXX XX18`, and names are masked as `R••• M•••`.
+### `zq_quotation_ready` · Utility · English
+* **Header:** Document (PDF)
+* **Body:**
+```
+Your quotation {{1}} is ready.
+From: {{2}}
+Total: {{3}}
+Request: {{4}}
+The quotation PDF is attached. Tap a button below to accept and pay, ask a question or say no thanks. This is an automated message from ZimQuote.
+```
+* **Samples:** QT-000009 · ZimQuote · $400.00 · QR-7330F
+* **Buttons (quick reply):** `Accept & Pay` · `Ask a question` · `No thanks`
+* **What tapping does:**
+  * **Accept & Pay:** opens the EcoCash / OneMoney payment if the quote has a pay button; otherwise it accepts the quote.
+  * **Ask a question:** opens the chat with ZimQuote.
+  * **No thanks:** declines the quote.
 
-## Templates: two new ones cover everything
-Open **Admin → 📨 Alert Templates** (new menu item). It shows each template's status, read live from Meta.
+### `zq_document_ready` · Utility · English
+* **Header:** Document (PDF)
+* **Body:**
+```
+Your {{1}} from ZimQuote is ready.
+Reference: {{2}}
+Amount: {{3}}
+The document is attached. Tap Message us below if you have any questions. This is an automated message from ZimQuote.
+```
+* **Samples:** invoice INV-000012 · QR-7330F · $400.00
+* **Button:** `Message us`
 
-1. Click **📤 Submit to Meta** on these two:
-   * `zq_enquiry_alert`: "New enquiry for {{1}} … From … Message … Reference …" with a **[View Enquiry]** button
-   * `zq_view_alert`: "Someone viewed {{1}} … Visitor … Via … Time …" with a **[See Visitor]** button
-2. Both are Utility, English, and work for schools and sellers alike; the button decides what opens. Your old `school_enquiry_waiting` / `school_view_activate` can be resubmitted from the same page if they were rejected.
-3. Wait for them to show **APPROVED** (minutes to hours).
+### `zq_customer_update` · Utility · English
+* **Body:**
+```
+You have a new update on ZimQuote.
+Reference: {{1}}
+Update: {{2}}
+Tap View update below to see it and reply. This is an automated message from ZimQuote.
+```
+* **Samples:** QR-7330F · A seller sent a price for your request.
+* **Button:** `View update`
 
-Until they're approved nothing breaks. Alerts skip any template that isn't approved and use the ones already live:
-* **Schools:** `school_enquiry_waiting`, then `school_new_enquiry`. This is the one in your screenshot.
-* **Sellers:** `supplier_new_request_v2`. Its buttons are wired to **View Enquiry** / Main Menu.
+### `zq_admin_alert` · Utility · English
+* **Body:**
+```
+New ZimQuote activity needs your attention.
+Type: {{1}}
+Details: {{2}}
+Reference: {{3}}
+Tap Open below to act on it. This is an automated alert from ZimQuote.
+```
+* **Samples:** New quote request · 0771 472 618 · Harare · 20 bags of cement · QR-7330F
+* **Button:** `Open`
 
-## Files
-
+## Step 2: deploy
 | From this zip | Change |
 |---|---|
-| `services/zqLeadAlerts.js` | **NEW.** Shared templates, Meta status check and submit, seller enquiry send / open, seller view alert |
-| `routes/zqAlertTemplatesAdmin.js` | **NEW.** 📨 Alert Templates page |
-| `routes/supplierAdmin.js` | School Activity and Profile Activity: message open/hidden and number auto/full. Adds the menu link. Based on the bulk-fix file you sent (CRLF kept) |
-| `services/schoolApplicationLeads.js` | Uses `zq_enquiry_alert` first. Full number for activated schools, masked for trial / inactive. New masks. Includes yesterday's open-message change |
-| `services/zqConcierge.js` | One hook so a seller's **View Enquiry** tap opens the enquiry. Based on the Verify pack |
+| `services/quoteDesk.js` | Quotations, invoices and receipts go out with the PDF template when the customer is outside 24 h. New update nudge chain (the seller-question template is removed). Admin alerts outside 24 h use `zq_admin_alert`. New requests are claimed so the watchdog doesn't send them twice |
+| `services/assuredDesk.js` | Jobs Desk admin alerts outside 24 h: `zq_admin_alert` with Open, then `zq_ride_update` as before |
+| `services/zqRequestAlerts.js` | Watchdog: outside 24 h → `zq_admin_alert` with Open, then `zq_ride_update` |
+| `services/zqLeadAlerts.js` | The 4 new templates, PDF-header sending, sample-PDF upload on submit, admin alert helper |
+| `routes/zqAlertTemplatesAdmin.js` | The page shows document headers and multiple buttons |
 
 ```bash
 cd /var/www/cripf777
 B=bak-$(date +%F-%H%M); mkdir -p $B/services $B/routes
-cp services/schoolApplicationLeads.js services/zqConcierge.js $B/services/
-cp routes/supplierAdmin.js $B/routes/
+cp services/quoteDesk.js services/assuredDesk.js services/zqRequestAlerts.js services/zqLeadAlerts.js $B/services/
+cp routes/zqAlertTemplatesAdmin.js $B/routes/
 # upload the 5 files, then:
-for f in services/zqLeadAlerts.js routes/zqAlertTemplatesAdmin.js routes/supplierAdmin.js services/schoolApplicationLeads.js services/zqConcierge.js; do node --check $f || echo "CHECK $f"; done
+for f in services/quoteDesk.js services/assuredDesk.js services/zqRequestAlerts.js services/zqLeadAlerts.js routes/zqAlertTemplatesAdmin.js; do node --check $f || echo "CHECK $f"; done
 pm2 restart cripfcnt
 ```
 
-## Test after deploying
-1. **📨 Alert Templates:** submit the two new templates.
-2. **School Activity:**
-   1. Choose Enquiry, put your own number as the parent, and pick a 🧪 trial school whose alert number is your other phone.
-   2. Choose Open + Auto and send.
-   3. You get the message with `077 XXX XX..`. Tap View Enquiry: you see the Activate card ($100).
-3. **Profile Activity:**
-   1. Do the same with a trial seller.
-   2. Tap View Enquiry: you see the masked card with $10 / $80 **🔓 Activate & View**.
+Admin numbers: 263771446827 is already on every alert list by default (`ZQ_ADMIN_ALERT_PHONES`, `ZQ_REQUEST_ALERT_PHONES`). If you set those in `.env`, keep it in the list.
+
+## Test (once the templates are approved)
+1. Use a phone that hasn't messaged the bot for a day as the customer. Send it a quote from the Quote Desk. It should arrive as a PDF with three buttons; tap **Accept & Pay**.
+2. Don't message the bot from 0771446827 for a day, then make a quote request from another phone. You should get **"New ZimQuote activity…"** with **Open**; tap it and the request opens.
 
 ## Checked
-* **Templates and alerts:** 24 checks on the real services:
-  * schools and sellers, open / hidden message, trial / inactive / paid / free sample
-  * the in-window card, and the fallback when a template is pending
-  * replay after paying, a stranger can't open someone else's enquiry
-  * the view alert, and submitting a template to Meta
-* **Send routes:** 15 checks on Profile Activity and School Activity, including that the old modes are unchanged when the new box isn't used.
-* **The Alert Templates page:** 5 checks.
-* **Both admin pages clicked through in a headless browser**, and all 29 page scripts parse.
-* **Earlier test suites still pass:** chatbot t3, t5, t7, t8, t10, t11 and Verify t12.
+* **Quote Desk outside 24 h** (17 checks):
+  * quotation with PDF + 3 button payloads, the 💳 pay-button variant, and nothing queued
+  * each fallback step when a template isn't approved; the seller-question template never used
+  * View update delivering the queued quote, invoice and receipt PDFs
+  * admins outside 24 h get the template with Open, admins inside get the normal buttons
+* **Watchdog** (5 checks): quote and biker alerts to 0771446827 with Open; the fallback to `zq_ride_update`.
+* **Submitting the templates** (4 checks): the sample PDF upload, the Document header, the 3 buttons.
+* **Existing suites:** Jobs Desk and Quote Desk t3, t4, t5, tadmin, tqe and tmove all pass. In `t`, one check was updated: admins now get `zq_admin_alert` (still with the "price XXXX 6" hint) instead of `zq_ride_update`. The other failing check there is the old one about 6 services.
+* **Syntax:** all files parse-checked with Acorn.
 
 ## Rollback
-1. Copy the 3 changed files back from `bak-<date>/`.
-2. Delete `services/zqLeadAlerts.js` and `routes/zqAlertTemplatesAdmin.js`.
-3. Run `pm2 restart cripfcnt`.
+Copy the 5 files back from `bak-<date>/` and run `pm2 restart cripfcnt`.

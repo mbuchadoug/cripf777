@@ -249,7 +249,21 @@ export async function adminPhones() {
 export async function isAdmin(phone) { return (await adminPhones()).includes(intl(phone)); }
 async function _toAdmins(text, buttons, ref, line) {
   for (const p of await adminPhones()) {
-    try { await _notify(p, { text, buttons, ref, line }); } catch (_) {}
+    try {
+      // Outside 24h → zq_admin_alert with an Open button (opens the job), then the old one-line template
+      if (!(await inWindow(p))) {
+        try {
+          const LA = await import("./zqLeadAlerts.js");
+          const lines = String(text || "").split(/\r?\n/).map(l => l.replace(/[*_~]/g, "").trim()).filter(Boolean);
+          const main = (buttons || []).find(b => /^zqa_av_/.test(b?.id)) || (buttons || [])[0];
+          const r = await LA.sendFirst(p, [{ name: "zq_admin_alert",
+            vars: [cut(lines[0] || "ZimQuote booking", 120), cut(oneLine(line || lines.slice(1).join(" · ")), 700) || "-", cut(ref || "-", 60)],
+            payloads: [main?.id || "main_menu_back"] }]);
+          if (r.ok) continue;
+        } catch (_) {}
+      }
+      await _notify(p, { text, buttons, ref, line });
+    } catch (_) {}
   }
 }
 function _logActivity(title, detail, job) {

@@ -131,10 +131,33 @@ async function image(to, url, caption = "") {
   try { await sendImage(to, { imageUrl: url, caption: String(caption).slice(0, 1000) }); return true; }
   catch (e) { console.warn(`[QDESK] sendImage → ${to}: ${e.message}`); return say(to, `${caption}\n${url}`); }
 }
-async function toAdmins(text, buttons = null) {
+// Admin alerts reach every admin number ANY time:
+//   inside 24h  → the normal message with buttons
+//   outside 24h → approved template zq_admin_alert (Open button = the main button below),
+//                 else the one-line zq_ride_update (services/zqLeadAlerts.js)
+function _adminTplParts(text, buttons) {
+  const lines = String(text || "").split(/\r?\n/).map(l => l.replace(/[*_~]/g, "").trim()).filter(l => l && !/^━+$/.test(l));
+  const ref = (String(text).match(/\b(?:QR|QT|INV|ZQA|ZQJ|BK|ENQ|ZQV|ZQP)-[A-Z0-9]{3,}\b/) || [""])[0];
+  const main = (buttons || []).find(b => /^qda_open_/.test(b?.id)) || (buttons || [])[0];
+  return { type: cut(lines[0] || "ZimQuote activity", 120), details: cut(lines.slice(1).join(" · "), 700), ref, payload: main?.id || "qda_desk" };
+}
+async function _adminWindowOpen(p) {
+  try { const m = await import("./zqLeadAlerts.js"); return await m.inWindow(p); } catch (_) { return true; }
+}
+async function toAdmins(text, buttons = null, { onlyInWindow = false } = {}) {
   const list = adminPhones();
   if (!list.length) { console.warn("[QDESK] No ZQ_ADMIN_PHONE / ZQ_QUOTE_ADMINS set - admin alerts skipped"); return; }
-  await Promise.allSettled(list.map(p => buttons ? ask(p, text, buttons) : say(p, text)));
+  await Promise.allSettled(list.map(async p => {
+    if (await _adminWindowOpen(p)) return buttons ? ask(p, text, buttons) : say(p, text);
+    if (onlyInWindow) return false;
+    try {
+      const { adminAlertTemplate } = await import("./zqLeadAlerts.js");
+      const r = await adminAlertTemplate(p, _adminTplParts(text, buttons));
+      if (r.ok) return true;
+      console.warn(`[QDESK] admin template → ${p}: ${r.error}`);
+    } catch (e) { console.warn(`[QDESK] admin template → ${p}: ${e.message}`); }
+    return buttons ? ask(p, text, buttons) : say(p, text);       // last try (lands only if they're in the window)
+  }));
 }
 
 // ── Per-phone lock (bursts / double taps processed in order) ─────────────────
@@ -220,13 +243,37 @@ async function toCustomer(req, items, { nudge = "" } = {}) {
     for (const it of list) await deliverItem(to, it);
     return { delivered: true };
   }
+  // 📄 Quotation / invoice / receipt → approved template WITH the PDF attached and buttons
+  // (zq_quotation_ready / zq_document_ready). Delivered straight away - nothing queued.
+  const docItem = list.find(i => i.type === "doc" && i.link);
+  if (docItem) {
+    try {
+      const LA = await import("./zqLeadAlerts.js");
+      const t = docItem.tpl || {};
+      const header = { link: docItem.link, filename: docItem.filename || "document.pdf" };
+      const r = t.kind === "quote"
+        ? await LA.sendFirst(to, [{ name: "zq_quotation_ready", vars: [t.number, t.from || "ZimQuote", t.total, qRef(req)], payloads: t.payloads, header }])
+        : await LA.sendFirst(to, [{ name: "zq_document_ready", vars: [t.label || cut(String(docItem.caption || "document").replace(/^\S+\s/, ""), 60), qRef(req), t.amount || "-"], payloads: [`qd_chat_${req._id}`], header }]);
+      if (r.ok) {
+        console.log(`[QDESK] ${t.kind === "quote" ? "quotation" : "document"} → ${to} via ${r.name} (outside 24h, PDF attached)`);
+        return { delivered: true, via: r.name };
+      }
+      console.warn(`[QDESK] document template → ${to}: ${r.error} - queuing instead`);
+    } catch (e) { console.warn(`[QDESK] document template → ${to}: ${e.message} - queuing instead`); }
+  }
   await UserSession.findOneAndUpdate({ phone: to }, { $push: { "tempData.qdOutbox": { $each: list.map(i => ({ ...i, reqId: String(req._id), at: new Date() })) } } }, { upsert: true }).catch(() => {});
   const line = cut(nudge || "We have an update on your request. Reply to this message to see it.", 900);
-  try { await _sendTemplate(to, "zq_quote_update", [qRef(req), line]); }
-  catch (e1) {
-    try { await _sendTemplate(to, "supplier_clarification_request", [qRef(req), line]); }
-    catch (e2) { console.warn(`[QDESK] no template could reach ${to}: ${e2.message}`); }
-  }
+  // Update nudge: zq_customer_update (View update button) → zq_quote_update → zq_ride_update.
+  // (The seller-question template is never used for customers any more.)
+  try {
+    const LA = await import("./zqLeadAlerts.js");
+    const r = await LA.sendFirst(to, [
+      { name: "zq_customer_update", vars: [qRef(req), line.replace(/\s*Reply to this message to (see|view|follow)[^.]*\.?$/i, "")], payloads: [`qd_upd_${req._id}`] },
+      { name: "zq_quote_update", vars: [qRef(req), line] },
+      { name: process.env.ZQ_ASSURED_TEMPLATE || "zq_ride_update", vars: [qRef(req), line] }
+    ]);
+    if (!r.ok) console.warn(`[QDESK] no template could reach ${to}: ${r.error}`);
+  } catch (e) { console.warn(`[QDESK] no template could reach ${to}: ${e.message}`); }
   return { delivered: false };
 }
 async function flushOutbox(phone, outbox) {
@@ -586,6 +633,8 @@ async function customerOrSellerAction(ctx, a) {
     case "start":  return startRequest(ctx);
     case "my":     return myQuotes(ctx);
     case "view":   return customerView(ctx, id);
+    case "upd":    if (ctx.sess.outbox.length) return true;            // queued updates were just delivered
+                   return customerView(ctx, id);
     case "resend": return customerResend(ctx, id);
     case "chat":   return startCustomerChat(ctx, id);
     case "acc":    return customerRespond(ctx, id, Number(x), "accepted");
@@ -993,7 +1042,12 @@ function quoteDeliveryItems(req, q, qi) {
       (answered ? "" : `\n\nHappy with it?`),
     buttons: answered
       ? [{ id: `qd_chat_${id}`, title: "💬 Message us" }]
-      : [payBtn || { id: `qd_acc_${id}_${qi}`, title: "✅ Accept" }, { id: `qd_chat_${id}`, title: "💬 Ask a question" }, { id: `qd_dec_${id}_${qi}`, title: "❌ No thanks" }]
+      : [payBtn || { id: `qd_acc_${id}_${qi}`, title: "✅ Accept" }, { id: `qd_chat_${id}`, title: "💬 Ask a question" }, { id: `qd_dec_${id}_${qi}`, title: "❌ No thanks" }],
+    // Outside the 24h window → zq_quotation_ready (PDF + 3 buttons with these payloads)
+    tpl: { kind: "quote", number: q.number, total: money(q.total),
+      from: q.plain ? "ZimQuote" : q.kind === "seller" && q.sellerName ? q.sellerName : "ZimQuote",
+      payloads: answered ? [`qd_chat_${id}`, `qd_chat_${id}`, `qd_view_${id}`]
+        : [payBtn ? payBtn.id : `qd_acc_${id}_${qi}`, `qd_chat_${id}`, `qd_dec_${id}_${qi}`] }
   }];
 }
 
@@ -1264,6 +1318,13 @@ export async function adminCreateRequest({ customerPhone, customerName = "", tex
 function deskLink(reqId) { return SITE() ? `${SITE()}/zq-admin/quote-desk/${reqId}` : ""; }
 
 async function alertAdminNew(req) {
+  // Claim the alert (services/zqRequestAlerts.js watches for unalerted requests). If the
+  // watchdog already took it, it reached admins outside 24h - we only add the in-window card.
+  let claimed = true;
+  try {
+    const r = await QuoteRequest.collection.updateOne({ _id: req._id, zqAlertedAt: { $exists: false } }, { $set: { zqAlertedAt: new Date() } });
+    claimed = (r?.modifiedCount ?? 1) > 0;
+  } catch (_) {}
   let sugg = [];
   try { sugg = await suggestSellers(req, 8); } catch (_) {}
   const paid = sugg.filter(x => x.active).length;
@@ -1274,7 +1335,8 @@ async function alertAdminNew(req) {
     `━━━━━━━━━━━━\n${cut(req.text, 700)}\n━━━━━━━━━━━━\n` +
     `🏪 ${sugg.length ? `${sugg.length} possible sellers (${paid} paid)` : "No matching sellers found"}` +
     (deskLink(id) ? `\n🔗 ${deskLink(id)}` : ""),
-    [{ id: `qda_pick_${id}`, title: "🏪 Pick sellers" }, { id: `qda_quote_${id}`, title: "🧾 Make quote" }, { id: `qda_open_${id}`, title: "⚙️ More" }]);
+    [{ id: `qda_pick_${id}`, title: "🏪 Pick sellers" }, { id: `qda_quote_${id}`, title: "🧾 Make quote" }, { id: `qda_open_${id}`, title: "⚙️ More" }],
+    { onlyInWindow: !claimed });
 }
 
 async function adminDesk(ctx) {
@@ -1608,6 +1670,7 @@ export async function sendInvoice(reqId, { by = "admin", send = true } = {}) {
     const due = Math.max(0, inv.balance || 0);
     const res = await toCustomer(req, {
       type: "doc", link: r.url, filename: r.filename || `${inv.number}.pdf`, caption: `🧾 Invoice ${inv.number} - ZimQuote`,
+      tpl: { kind: "doc", label: `invoice ${inv.number}`, amount: `${money(due)} due` },
       text: `🧾 *Invoice ${inv.number}* (${qRef(req)})\n\n💵 Amount due: *${money(due)}*` +
         (payInfo() ? `\n\n💳 *How to pay:*\n${payInfo()}` : "") + `\n\nPlease send proof of payment here once paid. 🙏`,
       buttons: [{ id: `qd_chat_${req._id}`, title: "💬 Message us" }]
@@ -1632,7 +1695,8 @@ export async function recordPayment(reqId, { amount, method = "Cash", by = "admi
   let delivered = null;
   if (sendReceipt) {
     const items = [];
-    if (r.url) items.push({ type: "doc", link: r.url, filename: r.filename || `${r.receiptNumber}.pdf`, caption: `🧾 Receipt ${r.receiptNumber} - ZimQuote` });
+    if (r.url) items.push({ type: "doc", link: r.url, filename: r.filename || `${r.receiptNumber}.pdf`, caption: `🧾 Receipt ${r.receiptNumber} - ZimQuote`,
+      tpl: { kind: "doc", label: `receipt ${r.receiptNumber}`, amount: `${money(r.applied)} paid${paidInFull ? " · fully paid" : ` · balance ${money(r.invoice.balance)}`}` } });
     items.push({ type: "text",
       text: `✅ *Payment received - thank you!* (${qRef(req)})\n\n💵 ${money(r.applied)} (${r.payment.method}) · ${r.invoice.number}\n` +
         (paidInFull ? "🎉 Fully paid." : `Balance: *${money(r.invoice.balance)}*`),
@@ -1797,3 +1861,6 @@ export async function createQuoteShortLink() {
 }
 
 export default { handleQuoteDesk, sendInvoice, recordPayment, recordCost, booksSummary, resendQuote, startRequest, suggestSellers, sendToSellers, buildAndSendQuote, messageCustomer, messageSeller, forwardSellerReply, shareContacts, setStatus, adminCreateRequest, parseQuoteLines, quoteRequestLink, quotePlainLink, quoteWebLink, getQuoteShortLink, createQuoteShortLink };
+
+// (tests) customer delivery with the 24h-window handling
+export { toCustomer as _toCustomer };
