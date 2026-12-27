@@ -554,12 +554,24 @@ function _adminSupplierView(supplier, visitorPhone, source, kind) {
   })).catch(() => {});
 }
 
+// Trial seller / tutor profile view: Activate-button alert first; plain alert only where it failed.
+async function _trialViewAlert(sp, source, visitorPhone) {
+  if (isNavReplay()) return;
+  let r = null;
+  try { const { sendTrialViewAlert } = await import("./sellerTrial.js"); r = await sendTrialViewAlert(sp, visitorPhone, { source }); } catch (_) {}
+  const missed = r && Array.isArray(r.missed) ? r.missed : null;
+  if (missed && !missed.length) return;
+  const all = [...new Set([sp.phone, ...(Array.isArray(sp.notificationContacts) ? sp.notificationContacts : [])].filter(Boolean).map(_normalizeZimPhone))];
+  const targets = missed ? all.filter(p => missed.includes(p)) : all;
+  await Promise.allSettled(targets.map(phone => notifySupplierLinkOpened(phone, sp.businessName, source, null)));
+}
+
 export async function notifyAllSupplierLinkOpened(supplier, source, visitorPhone = null) {
   _adminSupplierView(supplier, visitorPhone, source, supplier?.profileType === "tutor" ? "tutor_view" : "supplier_view");
-  // Silent trial (services/sellerTrial.js): number never shown; masked card + Activate
+  // Silent trial (services/sellerTrial.js): number never shown; masked alert WITH an
+  // Activate button. The old button-less alert only goes to numbers that couldn't get it.
   if (supplier?.trialActive === true) {
-    await _notifyAllSupplier(supplier, phone => notifySupplierLinkOpened(phone, supplier.businessName, source, null));
-    try { const { sendTrialViewAlert } = await import("./sellerTrial.js"); await sendTrialViewAlert(supplier, visitorPhone, { source }); } catch (_) {}
+    await _trialViewAlert(supplier, source, visitorPhone);
     return;
   }
   const _isVip = supplier?.revealVisitorPhone === true && !!visitorPhone;
@@ -593,10 +605,9 @@ export async function notifyAllSupplierLinkOpened(supplier, source, visitorPhone
 export async function notifyAllTutorProfileView(tutor, source, visitorPhone = null) {
   if (!tutor) return;
   _adminSupplierView(tutor, visitorPhone, source, "tutor_view");
-  // Silent trial: masked (the parent's number comes after they activate)
+  // Silent trial: masked (the parent's number comes after they activate) + Activate button
   if (tutor.trialActive === true) {
-    await _notifyAllSupplier(tutor, phone => notifySupplierLinkOpened(phone, tutor.businessName, source, null));
-    try { const { sendTrialViewAlert } = await import("./sellerTrial.js"); await sendTrialViewAlert(tutor, visitorPhone, { source }); } catch (_) {}
+    await _trialViewAlert(tutor, source, visitorPhone);
     return;
   }
   await _notifyAllSupplier(tutor, phone =>

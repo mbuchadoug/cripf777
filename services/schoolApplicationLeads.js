@@ -551,9 +551,12 @@ function _newCardText(school, lead) {
     `📅 ${fmtWhen(lead.createdAt)}\n\n` +
     `A parent has applied to your school through ZimQuote. Tap *View Application* to open it.`;
 }
-const _cardButtons = lead => [
+// Locked (trial / unpaid) school: the second button is Activate, so they can pay straight from the alert.
+const _cardButtons = (lead, school = null) => [
   { id: `sapp_open_${lead._id}`, title: _isEnq(lead) ? "💬 View Enquiry" : "📄 View Application" },
-  { id: _isEnq(lead) ? "sapp_list_enq" : "sapp_list", title: _isEnq(lead) ? "📋 All Enquiries" : "📋 All Applications" }
+  lead.lockedAtSend === true && (school?._id || lead.schoolId)
+    ? { id: `sapp_pkg_${school?._id || lead.schoolId}`, title: "🔓 Activate & View" }
+    : { id: _isEnq(lead) ? "sapp_list_enq" : "sapp_list", title: _isEnq(lead) ? "📋 All Enquiries" : "📋 All Applications" }
 ];
 
 /** Alert ONE school number about a lead. Returns { ok, channel, error, pending }. */
@@ -564,8 +567,19 @@ async function _notifyLeadToPhone(lead, school, phone) {
   let ok = false, channel = "", error = "", pending = false;
   // 1) Inside the window - interactive card with buttons
   if (await _inWindow(phone)) {
-    try { await sendButtons(phone, { text: _newCardText(school, lead), buttons: _cardButtons(lead) }); ok = true; channel = "card"; }
+    try { await sendButtons(phone, { text: _newCardText(school, lead), buttons: _cardButtons(lead, school) }); ok = true; channel = "card"; }
     catch (e) { error = _errText(e); }
+  }
+  // 2) Locked school: zq_enquiry_alert - View Enquiry opens the masked preview + 🔓 Activate (like View Application)
+  if (!ok && enq && lead.lockedAtSend === true) {
+    try {
+      const LA = await import("./zqLeadAlerts.js");
+      const r = await LA.sendLockedEnquiryAlert(phone, { label, from: _alertNo(lead) || "A parent",
+        about: _msgOpen(lead) ? `${_aboutLine(lead)} - ${_cut(lead.message, 200)}` : `${_aboutLine(lead)} - hidden`,
+        message: _msgOpen(lead) ? _cut(lead.message, 600) : `${_aboutLine(lead)} - hidden, tap View Enquiry to read it`,
+        ref: lead.ref, activate: `sapp_pkg_${school._id}`, open: `sapp_open_${lead._id}` });
+      if (r.ok) { ok = true; channel = r.name; } else if (r.error) error = r.error;
+    } catch (e) { error = `zq_enquiry_alert: ${_errText(e)}`; }
   }
   // 2a) Shared View Enquiry template (services/zqLeadAlerts.js) - same one sellers use
   if (!ok && enq) {
@@ -998,7 +1012,7 @@ async function _deliverPendingCard(from) {
   const school = await School.findById(latest.schoolId).lean();
   if (!school) return false;
   if (leads.length === 1) {
-    await sendButtons(from, { text: _newCardText(school, latest), buttons: _cardButtons(latest) });
+    await sendButtons(from, { text: _newCardText(school, latest), buttons: _cardButtons(latest, school) });
   } else {
     await sendButtons(from, {
       text: `📬 *${leads.length} parents are waiting for you*\n\n` +
@@ -1439,6 +1453,14 @@ export async function sendTrialViewAlert({ school, phone, parentShown = "A paren
       return true;
     } catch (_) {}
   }
+  // Outside the window: approved zq_view_alert - See Visitor opens the 🔓 Activate card (like View Application)
+  try {
+    const LA = await import("./zqLeadAlerts.js");
+    const r = await LA.sendLockedViewAlert(to, { label: name, visitor: parentShown, via: "ZimQuote school search",
+      ts: ts || fmtWhen(new Date()), activate: `sapp_pkg_${school._id}`, later: "main_menu_back" });
+    if (r.ok) return true;
+    if (r.error) console.warn(`[SCHOOL VIEW] button templates: ${r.error}`);
+  } catch (e) { console.warn(`[SCHOOL VIEW] button templates: ${_errText(e)}`); }
   if (VIEW_TEMPLATE) {
     try { await _sendTemplate(to, VIEW_TEMPLATE, [name, parentShown, ts || fmtWhen(new Date())], [`sapp_pkg_${school._id}`]); return true; }
     catch (e) { console.warn(`[SCHOOL VIEW] ${VIEW_TEMPLATE}: ${_errText(e)}`); }

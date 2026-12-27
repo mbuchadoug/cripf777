@@ -7,6 +7,9 @@
 //
 //   zq_enquiry_alert   New enquiry for {{1}} · From {{2}} · Message {{3}} · Ref {{4}}   [View Enquiry]
 //   zq_view_alert      Someone viewed {{1}} · Visitor {{2}} · Via {{3}} · Time {{4}}   [See Visitor]
+//   Locked accounts (trial / unpaid) work like school applications: the alert's
+//   button (See Visitor / View Enquiry) opens a masked preview with 🔓 Activate.
+//   (Templates that say "activate" get flagged as Marketing by Meta - not used.)
 //
 // The button payload decides what happens - the template text never changes:
 //   schools  → sapp_open_<leadId>      (services/schoolApplicationLeads.js)
@@ -196,6 +199,30 @@ export async function sendFirst(to, attempts = []) {
   return { ok: false, name: "", error: error.replace(/^ \| /, "") };
 }
 
+/**
+ * Profile view for a LOCKED account (trial / unpaid) - same pattern as school
+ * applications: approved Utility template zq_view_alert, its See Visitor button
+ * opens the masked visitor + 🔓 Activate card (payload `activate`).
+ * → { ok, name, error }
+ */
+export async function sendLockedViewAlert(to, { label = "your business", visitor = "A visitor", via = "ZimQuote", ts = "", activate, later = "main_menu_back" } = {}) {
+  const when = ts || new Date().toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Harare" });
+  const vars = [label, visitor || "A visitor", via || "ZimQuote", when];
+  void later;
+  return sendFirst(to, [{ name: "zq_view_alert", vars, payloads: [activate] }]);
+}
+
+/**
+ * Enquiry for a LOCKED account - zq_enquiry_alert; View Enquiry opens the masked
+ * preview with 🔓 Activate (exactly like View Application on school applications).
+ * → { ok, name, error }
+ */
+export async function sendLockedEnquiryAlert(to, { label = "your business", from = "A customer", about = "Enquiry", message = "", ref = "", activate, open } = {}) {
+  return sendFirst(to, [
+    { name: "zq_enquiry_alert", vars: [label, from, message || `${about} - hidden, tap View Enquiry to read it`, ref || "ZimQuote"], payloads: [open || activate] }
+  ]);
+}
+
 // ── submit to Meta ───────────────────────────────────────────────────────────
 export async function submitTemplate(name) {
   const t = ALERT_TEMPLATES[name];
@@ -334,8 +361,17 @@ export async function sendSellerEnquiry(sp, e, phones = []) {
   for (const to of targets) {
     let done = false;
     if (await _inWindow(to)) {
-      try { await sendButtons(to, { text: _sellerCard(sp, e, locked), buttons: [{ id: payload, title: "💬 View Enquiry" }, { id: "main_menu_back", title: "🏠 Main Menu" }] }); done = true; channels.push("card"); }
+      const btns = locked
+        ? [{ id: `stl_pkg_${sp._id}`, title: "🔓 Activate & View" }, { id: payload, title: "💬 View Enquiry" }]
+        : [{ id: payload, title: "💬 View Enquiry" }, { id: "main_menu_back", title: "🏠 Main Menu" }];
+      try { await sendButtons(to, { text: _sellerCard(sp, e, locked), buttons: btns }); done = true; channels.push("card"); }
       catch (_) {}
+    }
+    if (!done && locked) {
+      const r = await sendLockedEnquiryAlert(to, { label: sp.businessName || "your business", from: who,
+        about: e.messageOpen && msg ? `Customer enquiry - ${cut(msg, 200)}` : "Customer enquiry - details hidden",
+        message: msgVar, ref: e.ref, activate: `stl_pkg_${sp._id}`, open: payload });
+      if (r.ok) { done = true; channels.push(r.name); }
     }
     if (!done) {
       const r = await sendFirst(to, [
@@ -407,11 +443,20 @@ export async function sendSellerViewLocked(sp, { visitorPhone = "", via = "ZimQu
   const ts = new Date().toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Harare" });
   const targets = [...new Set((phones.length ? phones : [sp.phone, ...(sp.notificationContacts || [])]).map(intl).filter(Boolean))];
   let ok = false;
+  let channel = "";
+  const { sendButtons } = await _sender();
   for (const to of targets) {
-    const r = await sendFirst(to, [{ name: "zq_view_alert", vars: [sp.businessName || "your business", visitorPhone ? maskNo(visitorPhone) : "A visitor", via, ts], payloads: [`stl_pkg_${sp._id}`] }]);
-    if (r.ok) ok = true;
+    if (await _inWindow(to)) {
+      try {
+        await sendButtons(to, { text: `👀 *Someone viewed ${sp.businessName || "your business"}*\n\n📱 ${visitorPhone ? maskNo(visitorPhone) : "A visitor"}\n🔗 Via: ${via}\n⏰ ${ts}\n\n🔓 Activate to see who's looking at you and reach them first.`,
+          buttons: [{ id: `stl_pkg_${sp._id}`, title: "🔓 Activate & View" }, { id: "stl_later", title: "Not now" }] });
+        ok = true; channel = channel || "card"; continue;
+      } catch (_) {}
+    }
+    const r = await sendLockedViewAlert(to, { label: sp.businessName || "your business", visitor: visitorPhone ? maskNo(visitorPhone) : "A visitor", via, ts, activate: `stl_pkg_${sp._id}`, later: "stl_later" });
+    if (r.ok) { ok = true; channel = r.name; }
   }
-  return { ok, channel: ok ? "zq_view_alert" : "" };
+  return { ok, channel };
 }
 
 /** Early chatbot hook (called from zqConcierge.conciergeAction). */
@@ -423,5 +468,5 @@ export async function leadAction(from, action) {
   catch (e) { console.error("[ZQ LEAD] open:", e.message); return false; }
 }
 
-export default { ALERT_TEMPLATES, templateStatuses, isApproved, usable, sendTemplate, sendFirst, submitTemplate,
+export default { ALERT_TEMPLATES, templateStatuses, isApproved, usable, sendTemplate, sendFirst, submitTemplate, sendLockedViewAlert, sendLockedEnquiryAlert,
   sendSellerEnquiry, openSellerEnquiry, sendSellerViewLocked, leadAction, sellerPaid, maskNo, localNo, enquiryRef };

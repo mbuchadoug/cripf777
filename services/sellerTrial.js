@@ -58,8 +58,9 @@ export function intl(p) {
 export function local(p) { const d = intl(p); return d.startsWith("263") ? "0" + d.slice(3) : (d ? "+" + d : ""); }
 export function maskPhone(p) {
   const l = local(p).replace(/\D+/g, "");
-  if (l.length < 6) return "*** ***";
-  return `${l.slice(0, 3)} *** **${l.slice(-2)}`;
+  // XXX, not *** - WhatsApp turns *...* into bold and swallows the asterisks
+  if (l.length < 6) return "XXX XXX";
+  return `${l.slice(0, 3)} XXX XX${l.slice(-2)}`;
 }
 function ecoNumber(t) { const l = local(t).replace(/\D+/g, ""); return /^07[178]\d{7}$/.test(l) ? l : null; }
 const netOf = (n) => (n.startsWith("071") ? "onemoney" : "ecocash");
@@ -201,6 +202,14 @@ ${masked ? `👤 Customer: ${masked}\n` : ""}📝 ${words ? `${words} words - hi
     const phones = [...new Set([sp.phone, ...(sp.notificationContacts || [])].map(intl).filter(Boolean))];
     for (const to of phones) {
       if (await inWindow(to)) { await _ask(to, teaser, [B(`stl_pkg_${sp._id}`, "🔓 Activate & View"), B("main_menu_back", "🏠 Main Menu")]); continue; }
+      // Approved zq_enquiry_alert - View Enquiry opens the 🔓 Activate card; the older teaser below if it fails
+      try {
+        const LA = await import("./zqLeadAlerts.js");
+        const r = await LA.sendLockedEnquiryAlert(to, { label: sp.businessName || "your business", from: masked || "A customer",
+          about: `${label} - ${words ? `${words} words hidden` : "details hidden"}`, ref: ref || "ZimQuote",
+          activate: `stl_pkg_${sp._id}`, open: `stl_pkg_${sp._id}` });
+        if (r.ok) continue;
+      } catch (_) {}
       try {
         const { default: axios } = await import("axios");
         const pnid = process.env.PHONE_NUMBER_ID || process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID;
@@ -225,23 +234,49 @@ ${masked ? `👤 Customer: ${masked}\n` : ""}📝 ${words ? `${words} words - hi
   }
 }
 
-/** Profile view on a trial seller: masked card (inside 24h) + the real number kept for after paying. */
+/**
+ * Profile view on a trial seller: masked alert WITH an Activate button on every alert
+ * number (card inside 24h, the approved zq_view_alert template outside it). The real
+ * number is kept for after paying.
+ * → { ok, reached: [phones], missed: [phones] }  (false when not a trial seller)
+ *   Callers send the old plain alert only to `missed`.
+ */
+const VIA = { fb: "Facebook", wa: "WhatsApp Status", tt: "TikTok", qr: "QR Code scan", sms: "SMS / Flyer", ig: "Instagram", yt: "YouTube", direct: "Direct link", whatsapp_link: "WhatsApp link" };
 export async function sendTrialViewAlert(sp, visitorPhone, { source = "" } = {}) {
   if (!isTrialSeller(sp)) return false;
+  const reached = [], missed = [];
   try {
     if (visitorPhone) {
       await SupplierProfile.updateOne({ _id: sp._id }, { $push: { trialHeld: { $each: [{ at: new Date(), kind: "view", ref: source, buyer: intl(visitorPhone), text: "", buttons: [] }], $slice: -40 } } });
     }
-    const to = intl(sp.phone);
-    if (to && await inWindow(to)) {
-      await _ask(to,
+    const via = VIA[source] || (source ? String(source) : "ZimQuote");
+    const phones = [...new Set([sp.phone, ...(sp.notificationContacts || [])].map(intl).filter(Boolean))];
+    for (const to of phones) {
+      let ok = false;
+      if (await inWindow(to)) {
+        try {
+          await _ask(to,
 `👀 *Someone viewed ${sp.businessName}*
-${visitorPhone ? `📱 ${maskPhone(visitorPhone)}\n` : ""}
+${visitorPhone ? `📱 ${maskPhone(visitorPhone)}\n` : ""}🔗 Via: ${via}
+
 🔓 Activate to see who's looking at you and reach them first.`,
-        [B(`stl_pkg_${sp._id}`, "🔓 Activate & See"), B("main_menu_back", "🏠 Main Menu")]);
+            [B(`stl_pkg_${sp._id}`, "🔓 Activate & See"), B("main_menu_back", "🏠 Main Menu")]);
+          ok = true;
+        } catch (_) {}
+      }
+      if (!ok) {
+        try {
+          const LA = await import("./zqLeadAlerts.js");
+          const r = await LA.sendLockedViewAlert(to, { label: sp.businessName || "your business", visitor: visitorPhone ? maskPhone(visitorPhone) : "A visitor",
+            via, activate: `stl_pkg_${sp._id}`, later: "stl_later" });
+          ok = !!r.ok;
+          if (!ok && r.error) console.warn(`[SELLER TRIAL] view alert → ${to}: ${r.error}`);
+        } catch (e) { console.warn(`[SELLER TRIAL] view alert → ${to}: ${e.message}`); }
+      }
+      (ok ? reached : missed).push(to);
     }
-    return true;
-  } catch (e) { console.warn("[SELLER TRIAL] view alert:", e.message); return false; }
+    return { ok: reached.length > 0, reached, missed };
+  } catch (e) { console.warn("[SELLER TRIAL] view alert:", e.message); return { ok: false, reached, missed: missed.length ? missed : [intl(sp.phone)].filter(Boolean) }; }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
