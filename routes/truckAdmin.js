@@ -243,7 +243,7 @@ ${subNav("")}${flash(req)}
   </div>
   <div>
     <div class="panel">
-      <h3>💬 Message owner</h3>
+      <h3>💬 Message owner <a class="btn btn-sm btn-blue" style="float:right" href="/zq-admin/inbox/${esc(o.phone)}">💬 Open chat</a></h3>
       <form method="POST" action="/zq-admin/trucks/${id}/message">
         <div class="fg full"><textarea name="text" rows="3" required placeholder="Outside 24h it goes as a one-line template update"></textarea></div>
         <button class="btn btn-sm btn-blue">Send WhatsApp</button>

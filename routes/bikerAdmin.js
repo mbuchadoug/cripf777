@@ -589,6 +589,7 @@ ${subNav("bikers")}${flash(req)}
     <div style="text-align:center"><img src="${qrUrl(link, 120)}" width="120" height="120" alt="QR"><br><small class="muted">Rider link QR</small></div>
   </div>
   <div class="action-row">
+    <a class="btn btn-blue" href="/zq-admin/inbox/${esc(normPhone(r.phone))}">💬 Chat on WhatsApp</a>
     ${tog("active", r.active ? "⏸ Deactivate" : "✅ Activate", r.active ? "btn-gray" : "btn-green")}
     ${tog("online", r.riderActive !== false ? "⚪ Set offline" : "🟢 Set online", "btn-gray")}
     <a class="btn btn-sm ${isRiderVerified(r) ? "btn-gray" : "btn-blue"}" href="#kyc">🪪 ID check</a>

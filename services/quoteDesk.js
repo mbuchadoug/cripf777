@@ -803,6 +803,7 @@ async function onSellerReply(ctx, reqId, txt) {
               "sellers.$.replyLines": parsed.lines, "sellers.$.replyTotal": parsed.lines.length ? parsed.total : null,
               "sellers.$.replyNotes": parsed.notes || "", "sellers.$.replyPdf": replyPdf } });
   await logMsg(reqId, { from: "seller", to: "admin", phone: s.phone, name: s.name, text: txt, ...(replyPdf ? { media: replyPdf } : {}) });
+  await mirrorInbox(s.phone, "in", `[${qRef(req)}] 💵 ${parsed.lines.length ? `Price ${money(parsed.total)}${parsed.notes ? " · " + parsed.notes : ""}` : txt}`);
   if (replyPdf) {
     try { await sendDocument(ctx.from, { link: replyPdf, filename: `${qRef(req)}-quote.pdf`, caption: `📄 Your quotation for ${qRef(req)} · ${money(parsed.total)}` }); } catch (_) {}
   }
@@ -845,6 +846,7 @@ async function onSellerChat(ctx, reqId, txt) {
   await clearState(ctx.phone);
   if (!req || !s) return false;
   await logMsg(reqId, { from: "seller", to: "admin", phone: s.phone, name: s.name, text: txt });
+  await mirrorInbox(s.phone, "in", `[${qRef(req)}] ${txt}`);
   await say(ctx.from, "✅ Sent to ZimQuote.");
   const sid = String(s.supplierId || "");
   await toAdmins(`💬 *${s.name}* · ${qRef(req)}\n"${cut(txt, 800)}"`,
@@ -1295,7 +1297,14 @@ export async function messageSeller(reqId, supplierId, text) {
   const via = await toPartner(s.phone, `💬 *ZimQuote* (${qRef(req)}):\n\n${text}`,
     [{ id: `qd_schat_${req._id}`, title: "💬 Reply" }, { id: `qd_sp_${req._id}`, title: "💵 Send price" }], qRef(req), `${text} (reply to this message to answer)`);
   await logMsg(String(req._id), { from: "admin", to: "seller", phone: s.phone, name: s.name, text: `${text}${via && via !== "buttons" && via !== "text" ? ` (via ${via})` : ""}` });
+  await mirrorInbox(s.phone, "out", `[${qRef(req)}] ${text}`, "admin");
   return via;
+}
+// Mirror partner conversations into the web 💬 Inbox (services/zqConcierge.js),
+// so every chat with a seller / rider / truck / tutor is in one place.
+async function mirrorInbox(phone, dir, text, by = "") {
+  try { const { inboxAdd } = await import("./zqConcierge.js"); if (typeof inboxAdd === "function") await inboxAdd(phone, { dir, kind: "partner", text: cut(text, 2000), by }); }
+  catch (e) { console.warn("[QDESK] inbox mirror:", e.message); }
 }
 // Partner message that also works outside their 24h window (Jobs Desk notifier:
 // chat card inside the window, zq_ride_update template outside it).

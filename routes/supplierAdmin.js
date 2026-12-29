@@ -1941,6 +1941,7 @@ const successMsg = req.query.success
             ${supplier.adminNote ? `<dt>Admin Note</dt><dd class="admin-note">${esc(supplier.adminNote)}</dd>` : ""}
           </dl>
 <div class="action-row">
+  <a class="btn btn-blue" href="/zq-admin/inbox/${esc(String(supplier.phone || "").replace(/\D+/g, "").replace(/^0(?=\d{9}$)/, "263"))}">💬 Chat on WhatsApp</a>
   <form method="POST" action="/zq-admin/suppliers/${supplier._id}/toggle-active" style="display:inline">
     <button class="btn ${supplier.active ? "btn-orange" : "btn-green"}">
       ${supplier.active ? "⏸ Deactivate" : "✅ Activate"}
@@ -5907,6 +5908,7 @@ ${(()=>{
       <p style="font-size:12px;color:var(--muted);margin-top:3px">Update school information, status, and verification</p>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <a class="btn btn-sm btn-blue" href="/zq-admin/inbox/${esc(String(school.phone || "").replace(/\D+/g, "").replace(/^0(?=\d{9}$)/, "263"))}">💬 Chat</a>
       <form method="POST" action="/zq-admin/schools/${esc(String(school._id))}/toggle-active" style="margin:0">
         <button type="submit" class="btn btn-sm" style="background:${school.active?"#fef2f2":"#f0fdf4"};color:${school.active?"#dc2626":"#16a34a"};border:1.5px solid ${school.active?"#fca5a5":"#bbf7d0"}">
           ${school.active?"⏸ Deactivate":"✅ Activate"}
@@ -18337,7 +18339,7 @@ router.get("/partner-jobs", requireSupplierAdmin, async (req, res) => {
       return `<tr>
         <td><a class="btn-link" href="/zq-admin/quote-desk/${r._id}"><strong>${esc(r.ref || "")}</strong></a><br>${from}<br><small class="muted">${_qqWhen(r.lastActivityAt || r.createdAt)}</small></td>
         <td style="max-width:300px">${esc(_qqCut(r.text, 140))}<br><small class="muted">👤 ${esc(qd.displayPhone(r.customerPhone))}</small></td>
-        <td style="font-size:12px;line-height:1.6">${ps.map(s => `${stIcon(s)} ${icon(s)} ${esc(_qqCut(s.name, 28))}${typeof s.replyTotal === "number" ? ` · <b>${_qqMoney(s.replyTotal)}</b>` : s.replyText ? ` · <i>${esc(_qqCut(s.replyText, 40))}</i>` : ""}`).join("<br>")}</td>
+        <td style="font-size:12px;line-height:1.6">${ps.map(s => `${stIcon(s)} ${icon(s)} <a class="btn-link" href="/zq-admin/inbox/${esc(qd.normPhone(s.phone))}" title="Chat">${esc(_qqCut(s.name, 28))}</a>${typeof s.replyTotal === "number" ? ` · <b>${_qqMoney(s.replyTotal)}</b>` : s.replyText ? ` · <i>${esc(_qqCut(s.replyText, 40))}</i>` : ""}`).join("<br>")}</td>
         <td>${chosen ? badge(`✅ ${_qqCut(chosen.name, 18)}`, "green") : replied.length ? badge(`💬 ${replied.length}/${ps.length} replied`, "blue") : badge(`⏳ 0/${ps.length}`, "orange")}${best !== null ? `<br><small>best ${_qqMoney(best)}</small>` : ""}</td>
         <td><a class="btn btn-sm btn-blue" href="/zq-admin/quote-desk/${r._id}">Open</a></td></tr>`;
     }).join("");

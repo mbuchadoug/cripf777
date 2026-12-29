@@ -4813,6 +4813,33 @@ try {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// 💬 INBOX CHAT - the admin is chatting with this number from the web Inbox
+// ───────────────────────────────────────────────────────────────────────────
+// Sellers, riders, tutors and truck owners have their own menus that would
+// otherwise read their typed answer as a command, so their reply to the admin
+// never reached the Inbox. Typed text goes to the Inbox when:
+//   • they tapped 💬 Reply under the admin's message (30 min), or
+//   • the admin messaged them in the last 24 h AND they're not in the middle of
+//     another step (their session is idle).
+// Buttons, photos, "menu" / "hi" / "cancel" and in-progress flows are untouched.
+try {
+  if (!isMetaAction && !hasImage && text && !/^(0|00|#|menu|main menu|hi|hie|hey|hello|helo|howzit|start|home|back|cancel|stop|exit|quit|help)[\s!.]*$/i.test(text)) {
+    const _icUS = (await import("../models/userSession.js")).default;
+    const _icTd = (await _icUS.findOne({ phone }, { "tempData.zqAsk": 1, "tempData.zqChat": 1 }).lean().catch(() => null))?.tempData || {};
+    const _icNow = Date.now();
+    const _icAsk = _icTd.zqAsk && _icNow - new Date(_icTd.zqAsk).getTime() < 30 * 60 * 1000;
+    const _icChat = _icTd.zqChat?.until && new Date(_icTd.zqChat.until).getTime() > _icNow;
+    const _icIdle = !biz || !biz.sessionState || biz.sessionState === "ready";
+    if (_icAsk || (_icChat && _icIdle)) {
+      const { conciergeText } = await import("./zqConcierge.js");
+      if (await conciergeText({ from, phone, text, biz, saveBiz: saveBizSafe, source: "inbox-chat" })) return;
+    }
+  }
+} catch (_icErr) {
+  console.error("[INBOX CHAT HOOK]", _icErr.message);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // 📧 ZIMQUOTE MAIL - business email on WhatsApp (services/mailInbox.js)
 // ───────────────────────────────────────────────────────────────────────────
 // Owns: all mail_* taps (incl. template buttons on email alerts), the words
