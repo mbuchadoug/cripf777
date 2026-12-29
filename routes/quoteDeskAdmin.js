@@ -43,7 +43,8 @@ export function registerQuoteDeskAdminRoutes(router, { requireSupplierAdmin, lay
   const go = (res, url, k, m) => res.redirect(`${url}${url.includes("?") ? "&" : "?"}${k}=${encodeURIComponent(m)}`);
   const nav = active => `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
     <a class="btn btn-sm ${active === "inbox" ? "btn-blue" : "btn-gray"}" href="/zq-admin/quote-desk">📝 Quote Desk</a>
-    <a class="btn btn-sm ${active === "new" ? "btn-green" : "btn-gray"}" href="/zq-admin/quote-desk/new">➕ Log a request</a></div>`;
+    <a class="btn btn-sm ${active === "new" ? "btn-green" : "btn-gray"}" href="/zq-admin/quote-desk/new">➕ Log a request</a>
+    <a class="btn btn-sm btn-gray" href="/zq-admin/quick-quote">⚡ Quick Quote (any number)</a></div>`;
 
   // ═══════════════════════════════════════════════════════════════════════════
   // INBOX
@@ -345,7 +346,7 @@ ${nav("")}${flash(req)}
   <div class="panel-head"><h3>${esc(qRef(r))} ${sb(r.status)}</h3><small class="muted">Created ${fmt(r.createdAt)} · ${esc(r.source)}</small></div>
   <dl class="detail-list">
     <dt>Customer</dt><dd>${esc(r.customerName || "")} <strong>${esc(displayPhone(r.customerPhone))}</strong> · <a class="btn-link" href="https://wa.me/${esc(r.customerPhone)}" target="_blank">WhatsApp</a> · <a class="btn-link" href="/zq-admin/quote-desk?tab=all&q=${encodeURIComponent(r.customerPhone)}">History</a>
-      <br><small>${winOk ? "🟢 Inside the 24h window - messages deliver now" : "🟡 Outside the 24h window - messages are queued and a template nudge is sent"}</small></dd>
+      <br><small>${winOk ? "🟢 Inside the 24h window - messages deliver now" : "🟡 Outside the 24h window - quotations go as the PDF template (Accept / Ask / No thanks); other messages are queued and a template nudge is sent"}</small></dd>
     <dt>Where</dt><dd>${esc([r.area, r.city].filter(Boolean).join(", ") || "-")}</dd>
     <dt>Request</dt><dd style="white-space:pre-wrap;font-size:15px">${esc(r.text)}</dd>
     ${(r.items || []).length ? `<dt>Items (auto)</dt><dd>${r.items.map(i => esc(`${i.name}${i.qty > 1 ? " × " + i.qty : ""}${i.unit ? " " + i.unit : ""}`)).join(" · ")}</dd>` : ""}
@@ -516,7 +517,7 @@ ${OPEN.includes(r.status) ? await (async () => {
     });
     if (preview) return `Preview ready - ${money(r.quote.total)}. Check the PDF below, then tap 📤 Send this to the customer.${p.errors.length ? ` Skipped ${p.errors.length} unreadable line(s).` : ""}`;
     return b.send === "1"
-      ? `Quotation ${r.quote.number} (${money(r.quote.total)}${r.quote.markupPct ? `, incl. ${r.quote.markupPct}% markup` : ""}) ${r.delivered ? "sent to the customer" : "queued - customer is outside the 24h window (nudge sent)"}${r.quote.payRef ? " with a 💳 Pay button" : b.pay === "1" ? " (no Pay button - customer number isn't a Zimbabwe EcoCash line)" : ""}.${p.errors.length ? ` Skipped ${p.errors.length} unreadable line(s).` : ""}`
+      ? `Quotation ${r.quote.number} (${money(r.quote.total)}${r.quote.markupPct ? `, incl. ${r.quote.markupPct}% markup` : ""}) ${r.via ? `sent as the WhatsApp PDF template ${r.via} (customer outside the 24h window)` : r.delivered ? "sent to the customer" : "queued - customer is outside the 24h window (nudge sent)"}${r.quote.payRef ? " with a 💳 Pay button" : b.pay === "1" ? " (no Pay button - customer number isn't a Zimbabwe EcoCash line)" : ""}.${p.errors.length ? ` Skipped ${p.errors.length} unreadable line(s).` : ""}`
       : `PDF ${r.quote.number} created (${money(r.quote.total)}) - not sent.`;
   });
   act("resend", async req => {
@@ -525,7 +526,7 @@ ${OPEN.includes(r.status) ? await (async () => {
     const q = r?.quotes?.[qi];
     if (!q) throw new Error("Quotation not found");
     const res = await resendQuote(String(r._id), qi);
-    return res.delivered ? `Quotation ${q.number} sent to the customer.` : "Queued for when the customer replies (outside 24h window).";
+    return res.via ? `Quotation ${q.number} sent as the WhatsApp PDF template ${res.via} (outside the 24h window).` : res.delivered ? `Quotation ${q.number} sent to the customer.` : "Queued for when the customer replies (outside 24h window).";
   });
   act("message", async req => {
     const t = String(req.body.text || "").trim();
@@ -536,7 +537,7 @@ ${OPEN.includes(r.status) ? await (async () => {
   });
   act("send-draft", async req => {
     const r = await sendDraftQuote(req.params.id, { payButton: req.body.pay === "1", caption: String(req.body.caption || "") });
-    return `Quotation ${r.quote.number} (${money(r.quote.total)}) ${r.delivered ? "sent to the customer" : "queued - customer is outside the 24h window (nudge sent)"}${r.quote.payRef ? " with a 💳 Pay button" : req.body.pay === "1" ? " (no Pay button - customer number isn't a Zimbabwe EcoCash line)" : ""}.`;
+    return `Quotation ${r.quote.number} (${money(r.quote.total)}) ${r.via ? `sent as the WhatsApp PDF template ${r.via} (customer outside the 24h window)` : r.delivered ? "sent to the customer" : "queued - customer is outside the 24h window (nudge sent)"}${r.quote.payRef ? " with a 💳 Pay button" : req.body.pay === "1" ? " (no Pay button - customer number isn't a Zimbabwe EcoCash line)" : ""}.`;
   });
   act("discard-draft", async req => { await discardDraftQuote(req.params.id); return "Preview discarded."; });
   act("seller-message", async req => {

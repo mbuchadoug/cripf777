@@ -359,6 +359,13 @@ export async function handleQuoteDesk({ from, text = "", action = "", biz = null
 
       // D) Typed shortcuts
       if (admin && DESK_RE.test(txt)) return adminDesk(ctx);
+      // ⚡ "quote 0772 123 456" / "quote 0772123456 20 bags cement" → quote that number now
+      const _qq = admin ? splitQuickQuote(txt) : null;
+      if (_qq) {
+        const doc = await adminQuickRequest({ customerPhone: _qq.phone, text: _qq.text, by: `WhatsApp ${displayPhone(phone)}` });
+        await say(from, `⚡ *Quick quote* for ${displayPhone(doc.customerPhone)} (${qRef(doc)})`);
+        return adminQuoteStart(ctx, String(doc._id));
+      }
       if (admin && /^QR-[A-Z0-9]{5}$/i.test(txt)) {
         const r = await QuoteRequest.findOne({ ref: txt.toUpperCase() }).lean().catch(() => null);
         if (r) return adminOpen(ctx, String(r._id));
@@ -1162,15 +1169,16 @@ export async function buildAndSendQuote(reqId, { lines, notes = "", kind = "zimq
     } catch (e) { console.error("[QDESK] book quote:", e.message); }
   }
   const qi = (req.quotes || []).length;
-  let delivered = null;
+  let delivered = null, via = "";
   if (send) {
     const res = await toCustomer(req, quoteDeliveryItems(req, quote, qi), { nudge: `Your quotation ${number} (${money(total)}) is ready. Reply to this message to view it.` });
     delivered = res.delivered;
+    via = res.via || "";
     quote.deliveryPending = !res.delivered;
   }
   await QuoteRequest.updateOne({ _id: reqId }, { $push: { quotes: quote }, $set: { lastActivityAt: new Date(), ...(send ? { status: "quoted" } : {}) } });
   await logMsg(reqId, { from: "admin", to: send ? "customer" : "admin", text: `🧾 ${send ? "Sent" : "Created"} quotation ${number} · ${money(total)}${sellerLabel ? " · " + sellerLabel : " · ZimQuote"}${send && !delivered ? " (queued: customer outside 24h window)" : ""}`, media: pdfUrl });
-  return { quote, pdfUrl, delivered, qi };
+  return { quote, pdfUrl, delivered, via, qi };
 }
 
 /** The previewed draft → the real numbered quotation, sent to the customer (draft removed). */
@@ -1310,6 +1318,63 @@ export async function adminCreateRequest({ customerPhone, customerName = "", tex
       buttons: [{ id: `qd_chat_${doc._id}`, title: "💬 Message us" }] }, { nudge: `We received your request ${doc.ref}. Reply to this message to follow it here.` });
   }
   return doc;
+}
+
+// ⚡ QUICK QUOTE - admin quotes a phone number directly: a customer with no
+// request, or a message that landed in the wrong place (search, marketplace,
+// delivery, truck…). Creates a quiet request (no "received" message to the
+// customer, no admin alert) so the normal quotation, Accept/Pay, invoice and
+// books all work. lastMsgAt = the customer's last known message (24h window);
+// unknown → treated as outside the window (zq_quotation_ready with the PDF).
+export async function adminQuickRequest({ customerPhone, customerName = "", text = "", city = "", lastMsgAt = null, origin = null, by = "admin" }) {
+  const phone = normPhone(customerPhone);
+  if (!phone || phone.length < 11) throw new Error("A valid customer WhatsApp number is required.");
+  const t = String(text || "").trim().slice(0, 1500) || "Quotation";
+  const items = t === "Quotation" ? [] : await parseItems(t).catch(() => []);
+  const loc = locate(`${t} ${city}`);
+  const last = lastMsgAt ? new Date(lastMsgAt) : new Date(0);
+  const req = new QuoteRequest({
+    source: "admin", customerPhone: phone, customerName: String(customerName || "").trim().slice(0, 80),
+    text: t, items, city: String(city || "").trim() || loc.city, area: loc.area,
+    status: "working", customerLastMsgAt: isNaN(last.getTime()) ? new Date(0) : last, lastActivityAt: new Date(),
+    ...(origin ? { origin } : {}),
+    messages: [{ from: "admin", to: "admin", text: `⚡ Quick quote by ${by}${origin?.label ? ` · from ${origin.label}` : ""}\n${t}`.slice(0, 2000) }]
+  });
+  req.ref = qRef(req);
+  await req.save();   // source "admin" → the new-request watchdog (zqRequestAlerts.js) skips it
+  await markOpen(phone, true);   // their next message keeps the 24h clock fresh
+  return req.toObject ? req.toObject() : req;
+}
+/** "quote 0772 123 456 20 bags cement" → { phone, text } (null if it isn't one). */
+export function splitQuickQuote(txt = "") {
+  const m = String(txt || "").trim().match(/^(?:quick\s+quote|quote|qoute)\s+(\+?\d[\d\s-]*)([\s\S]*)$/i);
+  if (!m) return null;
+  const toks = m[1].trim().split(/[\s-]+/).filter(Boolean);
+  for (let n = toks.length; n >= 1; n--) {          // longest run of digit groups that is a phone number
+    const ph = normPhone(toks.slice(0, n).join(""));
+    if (/^263\d{9}$/.test(ph) || (/^\d{11,13}$/.test(ph) && !ph.startsWith("0"))) {
+      const rest = `${toks.slice(n).join(" ")} ${m[2] || ""}`.replace(/^[\s,:;-]+/, "").trim();
+      return { phone: ph, text: rest };
+    }
+  }
+  return null;
+}
+/** A customer's message → editable quote rows (name + qty, price left blank). */
+const _LEAD_QTY = /^(\d+(?:\.\d+)?)\s*(?:x\s+)?(?:(bags?|lengths?|rolls?|reels?|sheets?|pieces?|pcs|units?|boxes?|sets?|pairs?|coils?|drums?|tins?|bottles?|cans?|buckets?|packs?|cartons?|tonnes?|tons?|trips?|loads?|cubes?|m3|m³|litres?|liters?|metres?|meters?)\s+)?(?:of\s+)?([a-z].*)$/i;
+export async function readItemsForQuote(text = "") {
+  const items = await parseItems(String(text || "").slice(0, 3000)).catch(() => []);
+  return items.filter(i => i?.name).map(i => {
+    let name = String(i.name).trim().replace(/^(?:hi|hello|hie|please|pls|i\s+need|we\s+need|need|i\s+want|looking\s+for|quote\s+for|price\s+for)\s+(?:a\s+|an\s+|some\s+)?/i, "");
+    let qty = Number(i.qty) > 0 ? Number(i.qty) : 1, unit = i.unit || "";
+    const m = qty === 1 && name.match(_LEAD_QTY);            // "20 bags cement 50kg" → 20 × cement 50kg (bags)
+    if (m && Number(m[1]) > 0 && Number(m[1]) < 100000) { qty = Number(m[1]); unit = unit || m[2] || ""; name = m[3]; }
+    // drop a trailing place only ("cement in Mbare" → "cement"), never real words ("truck to move furniture …")
+    name = name.replace(/\s+(?:in|at|to)\s+([a-z][a-z\s]*)$/i, (all, tail) => {
+      const t = tail.toLowerCase().replace(/[^a-z ]/g, "").trim();
+      return findPlaces(t).map(h => h.name).join(" ").length >= t.length - 2 ? "" : all;
+    }).trim() || String(i.name);
+    return { item: `${name}${unit ? ` (${unit.toLowerCase()})` : ""}`.slice(0, 120), qty, unit: "" };
+  });
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1546,7 +1611,7 @@ async function adminQuoteFinish(ctx, reqId, data, opts) {
     const r = await buildAndSendQuote(reqId, { lines: data.lines, notes: data.notes || "", ...opts });
     await ask(ctx.from,
       `✅ *Quotation ${r.quote.number}* · ${money(r.quote.total)}${r.quote.sellerName ? ` · ${r.quote.sellerName}` : " · ZimQuote"}\n` +
-      (r.delivered ? "📤 Sent to the customer." : "📬 Customer is outside the 24h window - queued and nudged. They'll get it when they reply.") + `\n📄 ${r.pdfUrl}`,
+      (r.delivered ? (r.via ? `📤 Sent to the customer as the PDF template ${r.via} (outside the 24h window).` : "📤 Sent to the customer.") : "📬 Customer is outside the 24h window - queued and nudged. They'll get it when they reply.") + `\n📄 ${r.pdfUrl}`,
       [{ id: `qda_msg_${reqId}`, title: "💬 Msg customer" }, { id: `qda_open_${reqId}`, title: "⚙️ More" }]);
   } catch (e) {
     console.error("[QDESK] quote build:", e.message);

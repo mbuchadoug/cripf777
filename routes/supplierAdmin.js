@@ -4626,6 +4626,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
   const nav = [
     { href: "/zq-admin",                 label: "📊 Dashboard",          active: isDashboard },
     { href: "/zq-admin/quote-desk",      label: "📝 Quote Desk",         active: isQuoteDesk },
+    { href: "/zq-admin/quick-quote",     label: "⚡ Quick Quote",        active: t === "Quick Quote" },
     { href: "/zq-admin/inbox",           label: "💬 Inbox",              active: t === "Inbox" || t.startsWith("Inbox:") },
     { href: "/zq-admin/verify",          label: "🛡️ Verify",             active: t === "Verify" || t.startsWith("Verify:") },
     { href: "/zq-admin/jobs",            label: "✅ Jobs Desk",          active: t === "Jobs Desk" || t === "New Job" || t === "Partner Payouts" || t.startsWith("Job:") },
@@ -5513,6 +5514,7 @@ router.get("/contacts", requireSupplierAdmin, async (req, res) => {
                 <td style="color:var(--muted);font-size:11px">${skip + i + 1}</td>
                 <td>
                   <strong style="font-size:13px">${esc(c.phone)}</strong>
+                  <br><a class="btn-link" style="font-size:11px" href="/zq-admin/quick-quote?${new URLSearchParams({ phone: c.phone, from: `pc:${c._id}` })}">🧾 Quote</a>
                 </td>
                 <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)">
                   ${c.firstMessage ? esc(c.firstMessage).slice(0, 60) : "<em>-</em>"}
@@ -7661,7 +7663,7 @@ router.get("/search-logs/:id", requireSupplierAdmin, async (req, res) => {
           <p><strong>Contact:</strong>
             <a href="/zq-admin/search-logs/contact/${esc(log.phone)}">${esc(log.phone)}</a>
           </p>
-          <p><strong>Command:</strong> ${esc(log.rawText || "-")}</p>
+          <p><strong>Command:</strong> ${esc(log.rawText || "-")} <a class="btn btn-sm btn-blue" style="margin-left:8px" href="/zq-admin/quick-quote?from=sl:${log._id}">🧾 Quote this</a></p>
           <p><strong>Time:</strong> ${new Date(log.createdAt).toLocaleString()}</p>
           <p><strong>Flow:</strong> ${esc(log.flow || "-")}</p>
           <p><strong>Session:</strong> ${esc(log.sessionState || "-")}</p>
@@ -8349,7 +8351,7 @@ router.get("/search-logs/:id", requireSupplierAdmin, async (req, res) => {
           <h3>🔎 Search Details</h3>
 
           <p><strong>Contact:</strong> <a href="/zq-admin/search-logs/contact/${esc(log.phone)}">${esc(log.phone)}</a></p>
-          <p><strong>Command:</strong> ${esc(log.rawText || "-")}</p>
+          <p><strong>Command:</strong> ${esc(log.rawText || "-")} <a class="btn btn-sm btn-blue" style="margin-left:8px" href="/zq-admin/quick-quote?from=sl:${log._id}">🧾 Quote this</a></p>
           <p><strong>Time:</strong> ${new Date(log.createdAt).toLocaleString()}</p>
           <p><strong>Flow:</strong> ${esc(log.flow)}</p>
           <p><strong>Session:</strong> ${esc(log.sessionState || "-")}</p>
@@ -8514,6 +8516,7 @@ router.get("/requests/:id/review", requireSupplierAdmin, async (req, res) => {
             <p>${esc(location)}</p>
             ${r.imageCaption ? `<p style="color:var(--muted);font-size:12px;margin:12px 0 4px">BUYER'S CAPTION</p><p><em>${esc(r.imageCaption)}</em></p>` : ""}
             <p style="margin-top:12px">${statusBadge}</p>
+            <p style="margin-top:12px"><a class="btn btn-sm btn-blue" href="/zq-admin/quick-quote?from=br:${r._id}">🧾 Quote this yourself (PDF to the buyer)</a></p>
           </div>
           <div style="flex:0 0 280px">
             <p style="color:var(--muted);font-size:12px;margin-bottom:8px">ATTACHED PHOTO</p>
@@ -17668,6 +17671,383 @@ router.post("/school-activity/send", requireSupplierAdmin, async (req, res) => {
 });
 
 // ── Bikers & deliveries admin (routes/bikerAdmin.js) ─────────────────────────
+// ═════════════════════════════════════════════════════════════════════════════
+// ⚡ QUICK QUOTE  (/zq-admin/quick-quote)
+// ─────────────────────────────────────────────────────────────────────────────
+// Quote ANY WhatsApp number in one screen:
+//   • a customer with no request at all (phone + lines + send), or
+//   • a message that landed in the wrong place - a marketplace request, a search,
+//     a delivery / truck booking, a quote request - fix the wording, price it,
+//     send ONE clear PDF quotation (✅ Accept / 💬 Ask / ❌ No thanks / 💳 Pay).
+// It is saved as a normal Quote Desk request (books, invoice, payments, chat).
+// Outside the 24h window the PDF goes as the approved document template
+// zq_quote_document (services/quoteDesk.js); until that is approved it is
+// queued + nudged exactly like before.
+// ═════════════════════════════════════════════════════════════════════════════
+const _qqIsId = s => /^[a-f0-9]{24}$/i.test(String(s || ""));
+const _qqMoney = n => `$${(Math.round((Number(n) || 0) * 100) / 100).toFixed(2)}`;
+const _qqWhen = d => d ? new Date(d).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Harare" }) : "-";
+const _qqAgo = d => { if (!d) return "never"; const m = Math.round((Date.now() - new Date(d)) / 60000); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+const _qqVariants = n => n ? [...new Set([n, "+" + n, n.startsWith("263") ? "0" + n.slice(3) : n])] : [];
+const _qqCut = (s, n) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const QQ_KIND = {
+  qr: ["📝 Quote request", "blue"], br: ["🛒 Marketplace request", "purple"], bj: ["🏍️ Delivery (riders)", "teal"],
+  aj: ["✅ Jobs Desk booking", "green"], sl: ["🔎 Search message", "orange"], pc: ["📇 First message", "red"]
+};
+// First messages that ask for something (Contacts → firstMessage)
+const QQ_ASK_RE = /\b(request a quote|quot(e|ation)|qoute|price|how much|cost|need|want|looking for|hire|book|deliver|truck|plumb|electric|install|repair|supply|materials?)\b/i;
+async function _qqModels() {
+  const out = { BuyerRequest, SearchCommandLog };
+  try { out.QuoteRequest = (await import("../models/quoteRequest.js")).default; } catch (_) {}
+  try { out.BikerJob = (await import("../models/bikerJob.js")).default; } catch (_) {}
+  try { out.AssuredJob = (await import("../models/assuredJob.js")).default; } catch (_) {}
+  return out;
+}
+
+// "kind:id" → everything the form needs about the original message
+async function _qqOrigin(from = "") {
+  const m = String(from || "").match(/^(qr|br|bj|aj|sl|pc):([a-f0-9]{24})$/i);
+  if (!m) return null;
+  const kind = m[1].toLowerCase(), id = m[2];
+  const M = await _qqModels();
+  try {
+    if (kind === "qr" && M.QuoteRequest) {
+      const r = await M.QuoteRequest.findById(id).lean();
+      if (!r) return null;
+      return { kind, id, label: r.ref || `QR-${id.slice(-5).toUpperCase()}`, href: `/zq-admin/quote-desk/${id}`, phone: r.customerPhone, name: r.customerName || "",
+        text: r.text || "", city: [r.area, r.city].filter(Boolean).join(", "), lastAt: r.customerLastMsgAt || null, closable: false,
+        rows: (r.items || []).filter(i => i?.name).slice(0, 30).map(i => ({ item: _qqCut(`${i.name}${i.unit ? ` (${i.unit})` : ""}`, 120), qty: Number(i.qty) > 0 ? Number(i.qty) : 1, unit: "" })) };
+    }
+    if (kind === "br") {
+      const r = await BuyerRequest.findById(id).lean();
+      if (!r) return null;
+      const items = (r.items || []).filter(i => i?.product);
+      return { kind, id, label: `REQ-${id.slice(-4).toUpperCase()}`, href: r.imageUrl ? `/zq-admin/requests/${id}/review` : "", phone: r.buyerPhone, name: r.buyerName || "",
+        text: [items.map(i => `${i.product} x${i.quantity || 1}${i.unitLabel && i.unitLabel !== "units" ? " " + i.unitLabel : ""}`).join("\n"), r.notes ? `Notes: ${r.notes}` : "", r.serviceAddress ? `Address: ${r.serviceAddress}` : ""].filter(Boolean).join("\n"),
+        city: [r.area, r.city].filter(Boolean).join(", "), lastAt: r.createdAt || null, closable: r.status === "open", status: r.status,
+        rows: items.slice(0, 30).map(i => ({ item: _qqCut(`${i.product}${i.unitLabel && i.unitLabel !== "units" ? ` (${i.unitLabel})` : ""}`, 120), qty: Number(i.quantity) > 0 ? Number(i.quantity) : 1, unit: "" })) };
+    }
+    if (kind === "bj" && M.BikerJob) {
+      const j = await M.BikerJob.findById(id).lean();
+      if (!j) return null;
+      return { kind, id, label: j.reference || `DL-${id.slice(-5).toUpperCase()}`, href: `/zq-admin/biker-jobs/${id}`, phone: j.customerPhone, name: j.customerName || "",
+        text: [j.task, j.pickup ? `From: ${j.pickup}` : "", j.dropoff ? `To: ${j.dropoff}` : "", [j.city, j.when].filter(Boolean).join(" · ")].filter(Boolean).join("\n"),
+        city: j.city || "", lastAt: j.source === "admin" ? null : j.createdAt, closable: false, status: j.status,
+        rows: [{ item: _qqCut(`Delivery: ${j.pickup || "pickup"} → ${j.dropoff || "drop-off"}${j.task ? ` (${j.task})` : ""}`, 120), qty: 1, unit: "" }] };
+    }
+    if (kind === "aj" && M.AssuredJob) {
+      const j = await M.AssuredJob.findById(id).lean();
+      if (!j) return null;
+      const what = { truck: "Truck hire", delivery: "Delivery", plumbing: "Plumbing", electrical: "Electrical", family: "Family delivery" }[j.kind] || "Job";
+      const route = j.pickup || j.dropoff ? `: ${j.pickup || "?"}${j.dropoff ? " → " + j.dropoff : ""}` : "";
+      return { kind, id, label: j.ref || `ZQA-${id.slice(-4).toUpperCase()}`, href: `/zq-admin/jobs/${id}`, phone: j.customerPhone, name: j.customerName || "",
+        text: [`${what}${j.vehicle ? ` (${j.vehicle})` : ""}`, j.details, j.pickup ? `From: ${j.pickup}` : "", j.dropoff ? `To: ${j.dropoff}` : "", j.area].filter(Boolean).join("\n"),
+        city: j.area || "", lastAt: j.source === "admin" ? null : j.createdAt, closable: false, status: j.status, jobsDesk: true,
+        rows: [{ item: _qqCut(`${what}${j.vehicle ? ` (${j.vehicle})` : ""}${route}${!route && j.details ? ` - ${j.details}` : ""}`, 120), qty: 1, unit: "" }] };
+    }
+    if (kind === "pc") {
+      const c = await PhoneContact.findById(id).lean();
+      if (!c) return null;
+      const t = String(c.firstMessage || "").replace(/^\s*(?:📝\s*)?(?:request a quote|quote request|get a quote|request a quotation)\s*[:\-–]\s*/i, "").trim();
+      let rows = [];
+      try { rows = await (await import("../services/quoteDesk.js")).readItemsForQuote(t); } catch (_) {}
+      return { kind, id, label: "First message", href: `/zq-admin/contacts?search=${encodeURIComponent(c.phone)}`, phone: c.phone, name: "",
+        text: t, city: "", lastAt: c.firstSeen || c.createdAt || null, closable: false, rows };
+    }
+    if (kind === "sl") {
+      const l = await SearchCommandLog.findById(id).lean();
+      if (!l) return null;
+      let rows = [];
+      try { rows = await (await import("../services/quoteDesk.js")).readItemsForQuote(l.rawText || ""); } catch (_) {}
+      return { kind, id, label: "Search message", href: `/zq-admin/search-logs/${id}`, phone: l.phone, name: "",
+        text: l.rawText || "", city: [l.parsed?.area, l.parsed?.city].filter(Boolean).join(", "), lastAt: l.createdAt, closable: false, rows };
+    }
+  } catch (e) { console.warn("[QUICK QUOTE] origin:", e.message); }
+  return null;
+}
+
+// Last time we KNOW the customer messaged us (only real inbound messages count,
+// so a wrong guess can only make us use the template - never lose the quote).
+async function _qqLastSeen(phone, origin = null) {
+  const v = _qqVariants(phone);
+  const M = await _qqModels();
+  const times = [origin?.lastAt];
+  await Promise.all([
+    SearchCommandLog.findOne({ phone: { $in: v } }, { createdAt: 1 }).sort({ createdAt: -1 }).lean().then(x => times.push(x?.createdAt)).catch(() => {}),
+    BuyerRequest.findOne({ buyerPhone: { $in: v } }, { createdAt: 1 }).sort({ createdAt: -1 }).lean().then(x => times.push(x?.createdAt)).catch(() => {}),
+    M.QuoteRequest ? M.QuoteRequest.findOne({ customerPhone: { $in: v } }, { customerLastMsgAt: 1 }).sort({ customerLastMsgAt: -1 }).lean().then(x => times.push(x?.customerLastMsgAt)).catch(() => {}) : null
+  ]);
+  const best = times.filter(Boolean).map(t => new Date(t).getTime()).filter(t => Number.isFinite(t) && t > 0).sort((a, b) => b - a)[0];
+  return best ? new Date(best) : null;
+}
+
+// Everything recent from one phone number, newest first
+async function _qqHistory(phone) {
+  const v = _qqVariants(phone);
+  const M = await _qqModels();
+  const out = [];
+  const add = (kind, id, at, text, status) => out.push({ kind, id: String(id), at, text, status });
+  await Promise.all([
+    M.QuoteRequest?.find({ customerPhone: { $in: v } }).sort({ createdAt: -1 }).limit(6).lean().then(l => l.forEach(r => add("qr", r._id, r.createdAt, r.text, r.status))).catch(() => {}),
+    BuyerRequest.find({ buyerPhone: { $in: v } }).sort({ createdAt: -1 }).limit(6).lean().then(l => l.forEach(r => add("br", r._id, r.createdAt, (r.items || []).map(i => `${i.product} x${i.quantity || 1}`).join(", "), r.status))).catch(() => {}),
+    M.BikerJob?.find({ customerPhone: { $in: v } }).sort({ createdAt: -1 }).limit(6).lean().then(l => l.forEach(j => add("bj", j._id, j.createdAt, `${j.task || ""} · ${j.pickup || ""} → ${j.dropoff || ""}`, j.status))).catch(() => {}),
+    M.AssuredJob?.find({ customerPhone: { $in: v } }).sort({ createdAt: -1 }).limit(6).lean().then(l => l.forEach(j => add("aj", j._id, j.createdAt, `${j.kind || ""} · ${j.details || ""} ${j.pickup ? `· ${j.pickup} → ${j.dropoff || ""}` : ""}`, j.status))).catch(() => {}),
+    SearchCommandLog.find({ phone: { $in: v }, source: "text" }).sort({ createdAt: -1 }).limit(8).lean().then(l => l.filter(x => String(x.rawText || "").trim().length > 3).forEach(x => add("sl", x._id, x.createdAt, x.rawText, x.resultMode))).catch(() => {}),
+    PhoneContact.findOne({ phone: { $in: v } }).lean().then(c => { if (c && String(c.firstMessage || "").trim().length > 3) add("pc", c._id, c.firstSeen || c.createdAt, c.firstMessage, "first message"); }).catch(() => {})
+  ]);
+  return out.sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 25);
+}
+
+// Recent messages that probably need a human: open marketplace requests with no
+// quotes, searches that found nothing, deliveries nobody took.
+async function _qqStuck() {
+  const since = new Date(Date.now() - 3 * 86400e3);
+  const M = await _qqModels();
+  const out = [];
+  await Promise.all([
+    BuyerRequest.find({ status: "open", createdAt: { $gte: since } }).sort({ createdAt: -1 }).limit(25).lean()
+      .then(l => l.filter(r => !(r.responses || []).some(x => x.mode !== "unavailable")).slice(0, 10)
+        .forEach(r => out.push({ kind: "br", id: String(r._id), at: r.createdAt, phone: r.buyerPhone, text: (r.items || []).map(i => `${i.product} x${i.quantity || 1}`).join(", "), why: "no seller quoted" }))).catch(() => {}),
+    SearchCommandLog.find({ createdAt: { $gte: since }, source: "text", resultMode: { $in: ["none", "error"] } }).sort({ createdAt: -1 }).limit(12).lean()
+      .then(l => l.filter(x => String(x.rawText || "").trim().length > 5).forEach(x => out.push({ kind: "sl", id: String(x._id), at: x.createdAt, phone: x.phone, text: x.rawText, why: x.resultMode === "error" ? "search error" : "found nothing" }))).catch(() => {}),
+    M.BikerJob?.find({ createdAt: { $gte: since }, status: { $in: ["open", "expired"] } }).sort({ createdAt: -1 }).limit(10).lean()
+      .then(l => l.filter(j => !(j.responses || []).length).forEach(j => out.push({ kind: "bj", id: String(j._id), at: j.createdAt, phone: j.customerPhone, text: `${j.task || ""} · ${j.pickup || ""} → ${j.dropoff || ""}`, why: j.status === "expired" ? "no rider took it" : "no rider price yet" }))).catch(() => {}),
+    // New numbers whose FIRST message asked for something, with no request / booking made from it
+    // (e.g. a website "Request a quote: …" that got the welcome menu instead).
+    PhoneContact.find({ createdAt: { $gte: new Date(Date.now() - 7 * 86400e3) } }).sort({ createdAt: -1 }).limit(150).lean().then(async l => {
+      const asks = l.filter(c => String(c.firstMessage || "").trim().length > 8 && /\s/.test(String(c.firstMessage).trim()) && QQ_ASK_RE.test(c.firstMessage)).slice(0, 40);
+      for (const c of asks) {
+        const v = _qqVariants(c.phone), after = { $gte: new Date(new Date(c.firstSeen || c.createdAt).getTime() - 60e3) };
+        const has = await Promise.all([
+          M.QuoteRequest ? M.QuoteRequest.exists({ customerPhone: { $in: v }, createdAt: after }) : null,
+          M.AssuredJob ? M.AssuredJob.exists({ customerPhone: { $in: v }, createdAt: after }) : null,
+          M.BikerJob ? M.BikerJob.exists({ customerPhone: { $in: v }, createdAt: after }) : null,
+          BuyerRequest.exists({ buyerPhone: { $in: v }, createdAt: after })
+        ].map(p => Promise.resolve(p).catch(() => null)));
+        if (!has.some(Boolean)) out.push({ kind: "pc", id: String(c._id), at: c.firstSeen || c.createdAt, phone: c.phone, text: c.firstMessage, why: "first message - no request was made" });
+      }
+    }).catch(() => {})
+  ]);
+  return out.sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, 25);
+}
+
+router.get("/quick-quote", requireSupplierAdmin, async (req, res) => {
+  try {
+    const qd = await import("../services/quoteDesk.js");
+    const origin = await _qqOrigin(req.query.from);
+    const phone = qd.normPhone(req.query.phone || origin?.phone || "");
+    const okPhone = phone.length >= 11;
+    const [hist, lastSeen, stuck] = await Promise.all([
+      okPhone ? _qqHistory(phone) : [],
+      okPhone ? _qqLastSeen(phone, origin) : null,
+      okPhone ? [] : _qqStuck()
+    ]);
+    const inWin = lastSeen && Date.now() - new Date(lastSeen).getTime() < 23 * 3600e3;
+    const tplName = "zq_quotation_ready";
+    const flashHtml =
+      (req.query.success ? `<div style="background:#dcfce7;color:#166534;padding:12px 14px;border-radius:8px;margin-bottom:14px">✅ ${esc(req.query.success)}</div>` : "") +
+      (req.query.error ? `<div class="alert red" style="margin-bottom:14px">❌ ${esc(req.query.error)}</div>` : "");
+    const kb = k => badge(...(QQ_KIND[k] || [k, "gray"]));
+    const useLink = (k, id, ph) => `/zq-admin/quick-quote?${new URLSearchParams({ phone: ph || phone, from: `${k}:${id}` })}`;
+
+    const histRows = hist.map(h => `<tr${origin && origin.id === h.id ? ' style="background:#eff6ff"' : ""}>
+      <td>${kb(h.kind)}<br><small class="muted">${_qqWhen(h.at)}</small></td>
+      <td style="max-width:420px">${esc(_qqCut(h.text, 180))}</td><td><small>${esc(h.status || "")}</small></td>
+      <td>${origin && origin.id === h.id ? "<small>✔ using this</small>" : `<a class="btn btn-sm btn-blue" href="${useLink(h.kind, h.id)}">🧾 Quote this</a>`}</td></tr>`).join("");
+    const stuckRows = stuck.map(s => `<tr>
+      <td>${kb(s.kind)}<br><small class="muted">${_qqWhen(s.at)}</small></td>
+      <td><strong>${esc(qd.displayPhone(s.phone))}</strong></td>
+      <td style="max-width:380px">${esc(_qqCut(s.text, 160))}</td><td><small>${esc(s.why)}</small></td>
+      <td><a class="btn btn-sm btn-blue" href="${useLink(s.kind, s.id, qd.normPhone(s.phone))}">🧾 Quote this</a></td></tr>`).join("");
+
+    const text = origin?.text || "";
+    const rows = origin?.rows || [];
+    const looksService = /\b(drill|borehole|repair|fix|install|plumb|electric|wiring|build|paint|tiling|weld|clean|labour|service|job|work|mend|construct|roof|fit|deliver|truck|transport|move)/i.test(text);
+    const winLine = !okPhone ? ""
+      : inWin ? `🟢 Messaged us ${_qqAgo(lastSeen)} - the quotation arrives as a normal chat card with buttons.`
+      : `🟡 ${lastSeen ? `Last message we know of: ${_qqAgo(lastSeen)}` : "No recent message from this number"} - outside the 24h window, so the PDF goes as the <code>${esc(tplName)}</code> template (Accept &amp; Pay / Ask a question / No thanks). If that template isn't approved yet, it's queued and the customer gets a short nudge.`;
+
+    res.send(layout("Quick Quote", `
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+  <a class="btn btn-sm btn-blue" href="/zq-admin/quick-quote">⚡ Quick Quote</a>
+  <a class="btn btn-sm btn-gray" href="/zq-admin/quote-desk">📝 Quote Desk</a>
+  <a class="btn btn-sm btn-gray" href="/zq-admin/biker-jobs">📦 Deliveries</a>
+  <a class="btn btn-sm btn-gray" href="/zq-admin/jobs">✅ Jobs Desk</a>
+</div>
+${flashHtml}
+<div class="panel">
+  <h3>⚡ Quick Quote <small class="muted">- price it and send ONE clear PDF quotation to any WhatsApp number</small></h3>
+  <p class="muted" style="margin:4px 0 10px">For a customer with no request, or a message that went to the wrong place (marketplace, search, delivery, truck). Type the number to see what they sent us, tap <b>🧾 Quote this</b>, fix the wording, add prices, send. On WhatsApp you can also type <code>quote 0772 123 456</code>.</p>
+  <form method="GET" action="/zq-admin/quick-quote" class="filter-form" style="flex-wrap:wrap">
+    <input name="phone" value="${esc(okPhone ? qd.displayPhone(phone) : (req.query.phone || ""))}" placeholder="Customer WhatsApp, e.g. 0772 123 456" style="min-width:260px">
+    <button>🔎 Find their messages</button>
+    ${okPhone ? `<a class="btn-reset" href="/zq-admin/quick-quote">Clear</a>` : ""}
+  </form>
+  ${okPhone ? `<p style="margin-top:10px;font-size:13px">${winLine}</p>` : ""}
+</div>
+
+${okPhone ? `<div class="panel"><h3>📥 What ${esc(qd.displayPhone(phone))} sent us <span class="count">${hist.length}</span></h3>
+  ${hist.length ? `<div style="overflow-x:auto;max-height:340px;overflow-y:auto"><table><thead><tr><th>Where it landed</th><th>Message</th><th>Status</th><th></th></tr></thead><tbody>${histRows}</tbody></table></div>`
+    : `<p class="muted">Nothing on record for this number - just type the lines below and send (a quote for a customer with no request).</p>`}
+</div>` : `<div class="panel"><h3>🧭 Possibly missed or misdirected <span class="count">${stuck.length}</span></h3>
+  <p class="muted" style="font-size:12px;margin-bottom:8px">New customers whose first message asked for something but no request was made (7 days), marketplace requests no seller answered, searches that found nothing, deliveries no rider priced (3 days). Quote them yourself so the customer isn't left waiting.</p>
+  ${stuck.length ? `<div style="overflow-x:auto;max-height:420px;overflow-y:auto"><table><thead><tr><th>Where</th><th>Customer</th><th>Message</th><th>Why</th><th></th></tr></thead><tbody>${stuckRows}</tbody></table></div>` : `<p class="muted">Nothing stuck right now. 👍</p>`}
+</div>`}
+
+<div class="panel" id="quote">
+  <h3>🧾 Quotation ${origin ? `<small class="muted">for ${esc(origin.label)} · ${kb(origin.kind)}${origin.href ? ` · <a class="btn-link" href="${esc(origin.href)}" target="_blank">open original</a>` : ""}</small>` : ""}</h3>
+  ${origin?.jobsDesk ? `<p style="background:#fff7ed;border:1px solid #fdba74;border-radius:8px;padding:8px 12px;font-size:13px;margin-bottom:10px">ℹ️ This is a Jobs Desk booking. For a single price with the EcoCash Pay button, use <b>Set price</b> on the <a class="btn-link" href="${esc(origin.href)}" target="_blank">Jobs Desk</a>. Use this page when you want an itemised PDF quotation.</p>` : ""}
+  <form method="POST" action="/zq-admin/quick-quote" class="edit-form" id="qe-form">
+    <input type="hidden" name="from" value="${origin ? esc(`${origin.kind}:${origin.id}`) : ""}">
+    <div class="form-grid">
+      <div class="fg"><label>Customer WhatsApp *</label><input name="customerPhone" required value="${esc(okPhone ? qd.displayPhone(phone) : "")}" placeholder="0772 123 456"></div>
+      <div class="fg"><label>Customer name</label><input name="customerName" value="${esc(origin?.name || "")}" placeholder="Mr Moyo"></div>
+      <div class="fg"><label>Area / city</label><input name="city" value="${esc(origin?.city || "")}" placeholder="Avondale, Harare"></div>
+    </div>
+    <div class="fg full"><label>What they asked for <small class="muted">(fix the wording if it landed wrong - this is the request title the customer sees)</small></label>
+      <textarea name="text" id="qq-text" rows="3" placeholder="20 bags cement 50kg and 3m³ river sand, delivered to Avondale">${esc(text)}</textarea>
+      <div style="margin-top:6px"><button type="button" class="btn btn-sm btn-gray" onclick="qqRead()">⬇ Turn this message into lines</button> <span id="qq-msg" style="font-size:12px"></span></div></div>
+
+    <div id="qe-root" data-init="${esc(JSON.stringify(rows))}">
+      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin:8px 0">
+        <label><input type="radio" name="qmode" value="product" ${looksService ? "" : "checked"}> 📦 Products</label>
+        <label><input type="radio" name="qmode" value="service" ${looksService ? "checked" : ""}> 🔧 Services / jobs / transport</label>
+        <span id="qe-chips" style="display:flex;gap:6px;flex-wrap:wrap"></span>
+      </div>
+      <div style="overflow-x:auto"><table>
+        <thead><tr><th style="min-width:280px">Description</th><th>Qty</th><th>Unit price $</th><th style="text-align:right">Total</th><th></th></tr></thead>
+        <tbody id="qe-rows"></tbody>
+      </table></div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0">
+        <button type="button" class="btn btn-sm btn-blue" id="qe-add">➕ Add line</button>
+        <span class="muted" style="font-size:12px">Enter = next line · lines without a price are skipped</span>
+      </div>
+      <div id="qe-sum" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px;margin-bottom:10px"></div>
+      <details id="qe-pastebox" style="margin-bottom:10px"><summary style="cursor:pointer">✍️ Paste or type priced lines instead</summary>
+        <div class="fg full" style="margin-top:8px"><textarea name="lines" id="qlines" rows="4" placeholder="Cement 50kg x 20 @ 9.50&#10;Truck hire Mbare → Ruwa x 1 x 60&#10;Delivery $15"></textarea></div>
+        <button type="button" class="btn btn-sm btn-gray" id="qe-paste-btn">⬆ Add these to the table</button> <span id="qe-pastemsg" style="font-size:12px"></span>
+        <p class="muted" style="font-size:12px;margin-top:6px"><code>Item x qty @ price</code> · <code>Item x qty x price</code> · <code>Item, qty, price</code> · <code>Item $price</code>. Lines starting with # are notes for you only.</p>
+      </details>
+      <input type="hidden" name="rowsJson" id="qe-json" value="[]">
+    </div>
+    <div class="fg full"><label>Notes / terms on the PDF (optional)</label><input name="notes" placeholder="Delivery Friday · 50% deposit to start · pay on delivery (cash / EcoCash)"></div>
+    <div class="form-grid">
+      <div class="fg"><label>Your markup %</label><input name="markup" id="qmk" type="number" step="0.5" min="0" max="500" value="0"></div>
+      <div class="fg"><label>&nbsp;</label><label style="white-space:nowrap"><input type="checkbox" name="plain" value="1"> 📄 Plain PDF - no logo or company details</label></div>
+      <div class="fg"><label>&nbsp;</label><label style="white-space:nowrap"><input type="checkbox" name="pay" value="1" checked> 💳 Pay button (EcoCash) for the total</label></div>
+    </div>
+    <div class="fg full"><label>Message sent with the PDF (optional - used when they're inside the 24h window)</label><textarea name="caption" rows="2" placeholder="Hi! Here's your quotation. Tap Accept and we'll arrange delivery."></textarea></div>
+    <label style="display:block;margin:6px 0"><input type="checkbox" name="forceTemplate" value="1" ${okPhone && !inWin ? "checked" : ""}> 📨 Send as the WhatsApp PDF template (when they haven't messaged in 24h - they get it without replying first)</label>
+    ${origin?.closable ? `<label style="display:block;margin:6px 0"><input type="checkbox" name="closeOrigin" value="1" checked> 🔒 Close the original marketplace request ${esc(origin.label)} quietly (stops the "no quotes received" message later)</label>` : ""}
+    <div class="form-actions">
+      <button class="btn btn-blue" name="send" value="preview">👁 Preview PDF first</button>
+      <button class="btn btn-green" name="send" value="1">📤 Create &amp; send to the customer</button>
+    </div>
+    <p class="muted" style="font-size:12px;margin-top:6px">Saved on the 📝 Quote Desk as a normal request - the customer's Accept / Pay, invoice, receipts and your books all work as usual.</p>
+  </form>
+</div>
+<script src="/zq-admin/quote-desk-editor-js"></script>
+<script>
+async function qqRead() {
+  var t = document.getElementById("qq-text").value, msg = document.getElementById("qq-msg");
+  if (!t.trim()) { msg.textContent = "Type or paste the message first."; msg.style.color = "#b45309"; return; }
+  try {
+    var r = await fetch("/zq-admin/quick-quote/read-items", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "text=" + encodeURIComponent(t), credentials: "same-origin" });
+    var d = await r.json();
+    if (!(d.items || []).length) { msg.textContent = "Couldn't pick out items - add the lines yourself."; msg.style.color = "#b45309"; return; }
+    window.qeLoad(d.items);
+    msg.textContent = d.items.length + " line(s) added - now fill in the prices."; msg.style.color = "#166534";
+  } catch (e) { msg.textContent = "Couldn't read it: " + e.message; msg.style.color = "#b91c1c"; }
+}
+</script>`));
+  } catch (e) {
+    res.send(layout("Quick Quote", `<div class="alert red">${esc(e.message)}</div>`));
+  }
+});
+
+router.post("/quick-quote/read-items", requireSupplierAdmin, async (req, res) => {
+  try {
+    const { readItemsForQuote } = await import("../services/quoteDesk.js");
+    res.json({ items: (await readItemsForQuote(String(req.body?.text || ""))).slice(0, 40) });
+  } catch (e) { res.json({ items: [], error: e.message }); }
+});
+
+router.post("/quick-quote", requireSupplierAdmin, async (req, res) => {
+  const b = req.body || {};
+  const back = msg => res.redirect(`/zq-admin/quick-quote?${new URLSearchParams({ phone: String(b.customerPhone || ""), from: String(b.from || ""), error: msg })}#quote`);
+  try {
+    const qd = await import("../services/quoteDesk.js");
+    // Lines: the table (rowsJson) + anything typed in the paste box
+    const p = qd.parseQuoteLines(String(b.lines || "").split("\n").filter(l => !/^\s*#/.test(l)).join("\n"));
+    let rowsIn = [];
+    try { rowsIn = JSON.parse(String(b.rowsJson || "[]")); } catch (_) { rowsIn = []; }
+    const rowLines = (Array.isArray(rowsIn) ? rowsIn : []).slice(0, 80)
+      .map(x => ({ item: String(x?.item || "").trim().slice(0, 120), qty: Number(x?.qty), unit: Number(x?.unit) }))
+      .filter(l => l.item && l.qty > 0 && l.unit >= 0).map(l => ({ ...l, total: Math.round(l.qty * l.unit * 100) / 100 }));
+    const lines = [...rowLines, ...p.lines];
+    if (!lines.length) throw new Error(p.errors.length ? `Couldn't read "${p.errors[0]}". Fill in description, qty and price.` : "Add at least one line with a description, quantity and price.");
+
+    const origin = await _qqOrigin(String(b.from || ""));
+    const phone = qd.normPhone(b.customerPhone || origin?.phone || "");
+    if (phone.length < 11) throw new Error("Enter the customer's WhatsApp number, e.g. 0772 123 456.");
+    const by = req.session?.adminUser || "web-admin";
+    const text = String(b.text || "").trim();
+    const force = b.forceTemplate === "1";
+    const preview = b.send === "preview";
+    const M = await _qqModels();
+
+    // A quote request already → quote it there (wording corrected if changed). Otherwise a new quiet request.
+    let reqId;
+    if (origin?.kind === "qr" && qd.normPhone(origin.phone) === phone && M.QuoteRequest) {
+      reqId = origin.id;
+      const $set = { lastActivityAt: new Date() };
+      if (text && text !== String(origin.text || "").trim()) $set.text = text.slice(0, 1500);
+      if (force) $set.customerLastMsgAt = new Date(0);
+      await M.QuoteRequest.updateOne({ _id: reqId }, {
+        $set, ...($set.text ? { $push: { messages: { at: new Date(), from: "admin", to: "admin", text: `✏️ Request wording corrected by ${by}:\n${$set.text}` } } } : {})
+      });
+    } else {
+      const doc = await qd.adminQuickRequest({
+        customerPhone: phone, customerName: String(b.customerName || origin?.name || "").trim(),
+        text: text || origin?.text || "", city: String(b.city || "").trim() || origin?.city || "",
+        lastMsgAt: force ? null : await _qqLastSeen(phone, origin),
+        origin: origin ? { kind: origin.kind, id: origin.id, label: origin.label } : null, by
+      });
+      reqId = String(doc._id);
+    }
+
+    const r = await qd.buildAndSendQuote(reqId, {
+      lines, notes: [String(b.notes || "").trim(), p.notes].filter(Boolean).join("\n"), kind: "zimquote",
+      send: !preview, draft: preview, markupPct: Number(b.markup) || 0, plain: b.plain === "1",
+      caption: String(b.caption || "").trim(), payButton: b.pay === "1"
+    });
+
+    // Tidy the original so the customer isn't sent mixed messages
+    if (!preview && origin) {
+      const note = `🧾 Quoted ${_qqMoney(r.quote.total)} on quotation ${r.quote.number} (Quote Desk) by ${by}`;
+      try {
+        if (origin.kind === "br" && origin.closable && b.closeOrigin === "1") {
+          await BuyerRequest.updateOne({ _id: origin.id, status: "open" }, { $set: { status: "closed", adminNote: note, closedByAdminAt: new Date() } }, { strict: false });
+        }
+        if (origin.kind === "bj" && M.BikerJob) await M.BikerJob.updateOne({ _id: origin.id }, { $push: { history: { at: new Date(), by: "admin", event: "note", note } } });
+        if (origin.kind === "aj" && M.AssuredJob) await M.AssuredJob.updateOne({ _id: origin.id }, { $push: { history: { at: new Date(), by: "admin", event: "note", note } } });
+      } catch (e) { console.warn("[QUICK QUOTE] origin note:", e.message); }
+    }
+
+    const msg = preview
+      ? `Preview ready - ${_qqMoney(r.quote.total)}. Check the PDF below, then tap 📤 Send this to the customer.`
+      : `Quotation ${r.quote.number} (${_qqMoney(r.quote.total)}) ` + (
+          r.via ? `sent as the WhatsApp PDF template ${r.via} (outside the 24h window).`
+          : r.delivered ? "sent to the customer on WhatsApp."
+          : `queued - the zq_quotation_ready template isn't working yet (not approved, or Meta billing), so the customer got a short nudge and will see it when they reply.`
+        ) + (r.quote.payRef ? " 💳 Pay button included." : "");
+    res.redirect(`/zq-admin/quote-desk/${reqId}?success=${encodeURIComponent(msg)}#quote`);
+  } catch (e) {
+    console.warn("[QUICK QUOTE]", e.message);
+    back(e.message);
+  }
+});
+
 registerBikerAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 registerMailAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 // ── Website page sellers (routes/pageSellersAdmin.js) ────────────────────────

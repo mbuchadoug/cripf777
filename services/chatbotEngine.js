@@ -3685,6 +3685,7 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
   // (ZQ:… smart links, group links, "Quote" / "Bikers" link words), button taps
   // and people who already own a listing (registered by the admin) are left to
   // open what they point to. The older block further down stays as a safety net.
+  let _ftPassedEarly = false;   // a link / website request / tap let through here must not be welcomed by the later safety net
   if (!hasImage && (_isFirstEverMessage || !_hadPriorSession)) {
     try {
       const _ft = typeof action === "string" ? action.trim() : "";
@@ -3701,6 +3702,7 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
         /^(book a service|book an? (plumber|electrician)|send a parcel|request a quote|groceries|my bookings)[\s!.]*$/i.test(_ft) ||
         /^(?:\p{Extended_Pictographic}\uFE0F?\s*)?(?:hire|book|need|request)\s+an?\s+(?:truck|van|lorry|tipper|plumber|electrician|biker|rider|delivery|quote)\s*[:\-\u2013]/iu.test(_ft) ||
         /^(?:find|search)\s+(?:a\s+)?(?:boarding\s+)?schools?\b/i.test(_ft);
+      if (_ftTap || _ftLink) _ftPassedEarly = true;
       if (!_ftTap && !_ftLink) {
         const [_sp0, _sc0] = await Promise.all([
           findSupplierByPhone(phone).catch(() => null),
@@ -4151,7 +4153,10 @@ a.startsWith("sup_load_preset_") ||
   //     registered by the admin, so their first reply keeps working
   // The later "FIRST-TIME USER" blocks stay as a safety net (they no longer fire
   // because the session created here marks the person as welcomed).
-  if (!isMetaAction && (_isFirstEverMessage || !_hadPriorSession)) {
+  // (Skipped when the early block above already let this message through on purpose -
+  // e.g. "Request a quote: …" from the website. Before, this older list didn't know
+  // those texts, so a new customer's request got the welcome menu and was lost.)
+  if (!isMetaAction && !_ftPassedEarly && (_isFirstEverMessage || !_hadPriorSession)) {
     const _ft = String(text || "");
     const _isLinkText =
       /^(zq:|apply:|zqg_|zqsg_|zqtg_|view_and_quote)/i.test(_ft) ||
