@@ -99,7 +99,8 @@ export const QUOTE_EDITOR_JS = String.raw`
     var good = rows().filter(function (r) { return r.ok; }).map(function (r) { return { item: r.item, qty: r.qty, unit: r.unit }; });
     document.getElementById("qe-json").value = JSON.stringify(good);
     var pasted = paste.value.split("\n").filter(function (l) { return l.trim() && !/^\s*#/.test(l); }).length;
-    if (!good.length && !pasted) { e.preventDefault(); alert("Add at least one line: a description, quantity and price."); return; }
+    var noLines = e.submitter && e.submitter.hasAttribute("data-nolines");   // e.g. "Ask partners for prices" - no prices needed yet
+    if (!good.length && !pasted && !noLines) { e.preventDefault(); alert("Add at least one line: a description, quantity and price."); return; }
     var btn = e.submitter; if (btn) { setTimeout(function () { btn.disabled = true; btn.textContent = "Working…"; }, 10); }
   });
 

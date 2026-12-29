@@ -14,7 +14,7 @@
 import QuoteRequest from "../models/quoteRequest.js";
 import SupplierProfile from "../models/supplierProfile.js";
 import {
-  suggestSellers, sendToSellers, buildAndSendQuote, messageCustomer, messageSeller,
+  suggestSellers, sendToSellers, sendToTrucks, buildAndSendQuote, messageCustomer, messageSeller,
   forwardSellerReply, shareContacts, setStatus, adminCreateRequest, parseQuoteLines,
   quoteRequestLink, quotePlainLink, quoteWebLink, getQuoteShortLink, createQuoteShortLink, QUOTE_SHORT_MESSAGE,
   qRef, displayPhone, normPhone, resendQuote, sendDraftQuote, discardDraftQuote,
@@ -196,9 +196,27 @@ ${nav("new")}${flash(req)}
       // ── 🔎 Find sellers: search every seller, filter paid / unpaid / trial, tick & send ──
       const sq = String(req.query.sq || "").trim().slice(0, 60);
       const sf = ["all", "paid", "inactive", "trial", "active"].includes(req.query.sf) ? req.query.sf : "all";
+      // Partner type: sellers (default, as before) · riders · trucks · tutors · trades · hospitality
+      const pt = ["", "product", "service", "tutor", "biker", "truck", "hospitality"].includes(String(req.query.pt || "")) ? String(req.query.pt || "") : "";
       let found = [];
-      if (OPEN.includes(r.status) && (sq || req.query.sf)) {
-        const fq = { profileType: { $ne: "biker" }, suspended: { $ne: true } };
+      if (OPEN.includes(r.status) && pt === "truck") {
+        try {
+          const TruckOwner = (await import("../models/truckOwner.js")).default;
+          const tq = { status: { $in: sf === "inactive" ? ["draft", "pending", "rejected"] : ["approved", "pending"] } };
+          if (sf === "paid") { tq.status = "approved"; tq.paidUntil = { $gt: new Date() }; }
+          if (sq) {
+            const rx = { $regex: sq.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" };
+            tq.$or = [{ name: rx }, { phone: rx }, { city: rx }, { regNumber: rx }, { vehicle: rx }, { vehicleText: rx }, { makeModel: rx }];
+          }
+          const trucks = await TruckOwner.find(tq).sort({ paidUntil: -1, jobsDone: -1 }).limit(80).lean();
+          let vLabel = v => v;
+          try { const T = await import("../services/truckTypes.js"); if (typeof T.vehicleLabel === "function") vLabel = v => { try { return T.vehicleLabel(v) || v; } catch (_) { return v; } }; } catch (_) {}
+          found = trucks.map(o => ({ _id: o._id, _truck: true, businessName: `${o.name || o.phone}${o.regNumber ? ` (${o.regNumber})` : ""}`,
+            location: { city: o.city }, active: o.status === "approved" && o.paidUntil && new Date(o.paidUntil) > new Date(), truckStatus: o.status,
+            categories: [o.vehicle ? vLabel(o.vehicle) : (o.vehicleText || "truck")] }));
+        } catch (e) { found = []; }
+      } else if (OPEN.includes(r.status) && (sq || req.query.sf || pt)) {
+        const fq = { profileType: pt ? pt : { $ne: "biker" }, suspended: { $ne: true } };
         if (sf === "paid")     { fq.active = true; fq.subscriptionStatus = "active"; fq.trialActive = { $ne: true }; }
         if (sf === "active")   fq.active = true;
         if (sf === "inactive") fq.active = false;
@@ -210,26 +228,28 @@ ${nav("new")}${flash(req)}
         found = await SupplierProfile.find(fq, { businessName: 1, phone: 1, location: 1, active: 1, subscriptionStatus: 1, trialActive: 1, profileType: 1, categories: 1 })
           .sort({ active: -1, tierRank: -1, credibilityScore: -1 }).limit(80).lean().catch(() => []);
       }
-      const acctBadge = s => s.trialActive ? badge("🧪 Trial (sees it masked)", "purple")
+      const acctBadge = s => s._truck ? (s.active ? badge("✅ Approved & paid", "green") : badge(s.truckStatus === "approved" ? "💤 Approved, not paid" : "⏳ Not approved yet", "orange"))
+        : s.trialActive ? badge("🧪 Trial (sees it masked)", "purple")
         : (s.active && ["active", "trial"].includes(String(s.subscriptionStatus || ""))) ? badge("✅ Paid", "green") : badge("💤 Unpaid", "orange");
-      const foundRows = found.map(s => `<tr><td><input type="checkbox" name="sid" value="${s._id}" ${sentIds.has(String(s._id)) ? "disabled" : ""}></td>
-          <td><a class="btn-link" href="/zq-admin/suppliers/${s._id}" target="_blank">${esc(s.businessName || "Seller")}</a>${sentIds.has(String(s._id)) ? " <small class='muted'>(sent)</small>" : ""}</td>
+      const foundRows = found.map(s => `<tr><td><input type="checkbox" name="${s._truck ? "tid" : "sid"}" value="${s._id}" ${sentIds.has(String(s._id)) ? "disabled" : ""}></td>
+          <td><a class="btn-link" href="/zq-admin/${s._truck ? "trucks" : "suppliers"}/${s._id}" target="_blank">${esc(s.businessName || "Seller")}</a>${sentIds.has(String(s._id)) ? " <small class='muted'>(sent)</small>" : ""}</td>
           <td>${esc([s.location?.area, s.location?.city].filter(Boolean).join(", "))}</td><td>${acctBadge(s)}</td>
           <td><small>${esc((s.categories || []).slice(0, 2).join(", ") || s.profileType || "")}</small></td></tr>`).join("");
-      const findPanel = OPEN.includes(r.status) ? `<div class="panel" id="find"><h3>🔎 Find sellers on ZimQuote <small class="muted">(search everyone, tick, send)</small></h3>
+      const findPanel = OPEN.includes(r.status) ? `<div class="panel" id="find"><h3>🔎 Find sellers, riders, trucks, tutors &amp; trades <small class="muted">(pick as many as you like - they send YOU their prices; the customer's number stays hidden)</small></h3>
   <form method="GET" action="/zq-admin/quote-desk/${id}#find" class="filter-form" style="flex-wrap:wrap">
-    <input name="sq" value="${esc(sq)}" placeholder="Name, product, category, area, phone…" style="flex:1;min-width:220px">
+    <select name="pt">${[["", "🏪 Sellers & services"], ["product", "📦 Product sellers"], ["service", "🔧 Trades / services"], ["biker", "🏍️ Riders (bikers)"], ["truck", "🚚 Trucks / vans"], ["tutor", "🎓 Tutors"], ["hospitality", "🏨 Venues / lodges"]].map(([k, v]) => `<option value="${k}" ${pt === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+    <input name="sq" value="${esc(sq)}" placeholder="Name, product, category, area, phone, plate…" style="flex:1;min-width:220px">
     <select name="sf">${[["all", "All sellers"], ["paid", "✅ Paid only"], ["active", "Listed (active)"], ["inactive", "💤 Inactive"], ["trial", "🧪 On trial"]].map(([k, v]) => `<option value="${k}" ${sf === k ? "selected" : ""}>${v}</option>`).join("")}</select>
     <button>Search</button></form>
   ${found.length ? `<form method="POST" action="/zq-admin/quote-desk/${id}/send-sellers">
-    <div style="margin:8px 0"><label><input type="checkbox" onclick="document.querySelectorAll('#foundtbl input[name=sid]:not(:disabled)').forEach(c=>c.checked=this.checked)"> Tick all ${found.length}</label></div>
+    <div style="margin:8px 0"><label><input type="checkbox" onclick="document.querySelectorAll('#foundtbl input[name=sid]:not(:disabled),#foundtbl input[name=tid]:not(:disabled)').forEach(c=>c.checked=this.checked)"> Tick all ${found.length}</label></div>
     <div style="overflow-x:auto;max-height:420px;overflow-y:auto"><table id="foundtbl"><thead><tr><th></th><th>Seller</th><th>Where</th><th>Account</th><th>Sells</th></tr></thead><tbody>${foundRows}</tbody></table></div>
     <div class="filter-form" style="margin-top:10px;flex-wrap:wrap">
       <input name="note" placeholder="Note to sellers (optional)" style="flex:1;min-width:200px">
       <label style="white-space:nowrap"><input type="checkbox" name="share" value="1"> Share customer's number</label>
       <button>📤 Send to ticked sellers</button></div>
     <p class="muted" style="font-size:12px;margin-top:6px">Sellers price by typing <code>item x qty @ price</code> lines and get their own PDF; you get the table here. 🧪 Trial sellers get a masked request with an Activate button.</p>
-  </form>` : (sq || req.query.sf ? `<p class="muted">No sellers match.</p>` : `<p class="muted">Search by product, name or area - or pick a filter - to list sellers you can tick.</p>`)}
+  </form>` : (sq || req.query.sf || pt ? `<p class="muted">No ${pt === "truck" ? "trucks" : pt === "biker" ? "riders" : "partners"} match.</p>` : `<p class="muted">Pick a type (sellers, riders, trucks, tutors…) and/or search by product, name or area, then tick the ones you want.</p>`)}
 </div>` : "";
       const winOk = r.customerLastMsgAt && Date.now() - new Date(r.customerLastMsgAt) < 23 * 3600e3;
 
@@ -247,7 +267,7 @@ ${nav("new")}${flash(req)}
         const ok = isId(sid);
         const lineText = (s.replyLines || []).map(l => `${l.item} x ${l.qty} @ ${Number(l.unit).toFixed(2)}`).join("\n");
         const linesTbl = (s.replyLines || []).length ? `<table style="font-size:12px;margin:4px 0"><tbody>${s.replyLines.map(l => `<tr><td>${esc(l.item)}</td><td>×${l.qty}</td><td>${money(l.unit)}</td><td><strong>${money(l.total)}</strong></td></tr>`).join("")}<tr><td colspan="3"><strong>Total</strong></td><td><strong>${money(s.replyTotal)}</strong></td></tr></tbody></table>${s.replyPdf ? `<a class="btn-link" href="${esc(s.replyPdf)}" target="_blank">📄 Seller's PDF</a> ` : ""}<button type="button" class="btn btn-sm btn-green" style="margin-top:4px" data-lines="${esc(lineText)}" data-sid="${esc(sid)}" onclick="useLines(this)">⬇ Use these prices</button>` : "";
-        return `<tr><td><strong>${esc(s.name)}</strong><br><small>${esc(displayPhone(s.phone))}</small>${s.wasActive ? "" : " " + badge("unpaid", "orange")}${s.heldForTrial ? " " + badge("🧪 trial - masked", "purple") : ""}</td>
+        return `<tr><td><strong>${ok ? `<a class="btn-link" href="/zq-admin/${s.partnerType === "truck" ? "trucks" : "suppliers"}/${sid}" target="_blank">${esc(s.name)}</a>` : esc(s.name)}</strong>${s.partnerType === "truck" ? " 🚚" : ""}<br><small>${esc(displayPhone(s.phone))}</small>${s.wasActive ? "" : " " + badge("unpaid", "orange")}${s.heldForTrial ? " " + badge("🧪 trial - masked", "purple") : ""}</td>
           <td>${badge(s.status, s.status === "replied" ? "green" : s.status === "declined" ? "gray" : "blue")}<br><small class="muted">${ago(s.replyAt || s.sentAt)}</small></td>
           <td style="max-width:330px">${linesTbl}${s.replyText && !linesTbl ? `<div style="white-space:pre-wrap">${esc(s.replyText)}</div>` : ""}${s.replyImage ? `<a href="${esc(s.replyImage)}" target="_blank"><img src="${esc(s.replyImage)}" style="max-width:120px;border-radius:6px;margin-top:4px"></a>` : ""}${!s.replyText && !s.replyImage ? "<span class='muted'>-</span>" : ""}
             ${s.replyText ? `<br><button type="button" class="btn btn-sm btn-gray" style="margin-top:6px" onclick="useReply(${JSON.stringify(s.replyText).replace(/"/g, "&quot;")},'${sid}')">⬇ Use in quote</button>` : ""}</td>
@@ -485,15 +505,22 @@ ${OPEN.includes(r.status) ? await (async () => {
   act("send-sellers", async req => {
     const b = req.body || {};
     const ids = [].concat(b.sid || []).filter(isId);
+    const tids = [].concat(b.tid || []).filter(isId);
     for (const ph of String(b.extra || "").split(/[,\s;]+/).filter(Boolean)) {
       const n = normPhone(ph);
-      const sp = await SupplierProfile.findOne({ phone: { $in: [n, "+" + n, "0" + n.slice(3)] }, profileType: { $ne: "biker" } }, { _id: 1 }).lean();
-      if (!sp) throw new Error(`No seller found with phone ${ph}`);
-      ids.push(String(sp._id));
+      const v = [n, "+" + n, "0" + n.slice(3)];
+      const sp = await SupplierProfile.findOne({ phone: { $in: v } }, { _id: 1 }).lean();      // sellers, trades, tutors, riders
+      if (sp) { ids.push(String(sp._id)); continue; }
+      let tr = null;
+      try { tr = await (await import("../models/truckOwner.js")).default.findOne({ phone: { $in: v } }, { _id: 1 }).lean(); } catch (_) {}
+      if (tr) { tids.push(String(tr._id)); continue; }
+      throw new Error(`Nobody on ZimQuote has the number ${ph} (seller, rider or truck).`);
     }
-    if (!ids.length) throw new Error("Tick at least one seller or add a phone number.");
-    const done = await sendToSellers(req.params.id, ids, { shareCustomerPhone: b.share === "1", note: String(b.note || "").trim() });
-    return `Sent to ${done.length} seller(s): ${done.join(", ")}`;
+    if (!ids.length && !tids.length) throw new Error("Tick at least one seller, rider or truck - or add a phone number.");
+    const opts = { shareCustomerPhone: b.share === "1", note: String(b.note || "").trim() };
+    const done = [...(ids.length ? await sendToSellers(req.params.id, ids, opts) : []), ...(tids.length ? await sendToTrucks(req.params.id, tids, opts) : [])];
+    if (!done.length) throw new Error("Nothing sent - those partners were already on this request or have no WhatsApp number.");
+    return `Sent to ${done.length}: ${done.join(", ")} - their prices come to you here and on WhatsApp. The customer's number was ${opts.shareCustomerPhone ? "shared" : "NOT shared"}.`;
   });
   act("quote", async req => {
     const b = req.body || {};

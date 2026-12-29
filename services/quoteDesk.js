@@ -865,6 +865,37 @@ export async function sendToSellers(reqId, supplierIds = [], { shareCustomerPhon
   }
   return done;
 }
+// 🚚 Truck / van owners (models/truckOwner.js) asked for a price - same request card,
+// same "Send my price" reply, same admin alerts as sellers. Customer number stays
+// hidden unless the admin ticks "share". Unpaid / unapproved trucks get it too
+// (the admin chose them) - marked on the desk so you know.
+export async function sendToTrucks(reqId, truckIds = [], { shareCustomerPhone = false, note = "" } = {}) {
+  const req = await getReq(reqId);
+  if (!req) throw new Error("Request not found");
+  const ids = [...new Set(truckIds.map(String).filter(isObjId))];
+  if (!ids.length) return [];
+  const TruckOwner = (await import("../models/truckOwner.js")).default;
+  const list = await TruckOwner.find({ _id: { $in: ids } }).lean().catch(() => []);
+  const done = [];
+  for (const o of list) {
+    const phone = normPhone(o.phone);
+    if (!phone || phone === normPhone(req.customerPhone) || o.status === "suspended") continue;
+    const ready = o.status === "approved" && o.paidUntil && new Date(o.paidUntil).getTime() > Date.now();
+    const name = `${o.name || displayPhone(phone)}${o.regNumber ? ` (${o.regNumber})` : ""}`.slice(0, 60);
+    const already = (req.sellers || []).some(x => String(x.supplierId) === String(o._id));
+    const entry = { supplierId: o._id, phone, name, wasActive: !!ready, sentAt: new Date(), status: "sent", customerPhoneShared: !!shareCustomerPhone, partnerType: "truck" };
+    if (already) await QuoteRequest.updateOne({ _id: reqId, "sellers.supplierId": o._id }, { $set: { "sellers.$.sentAt": new Date(), ...(shareCustomerPhone ? { "sellers.$.customerPhoneShared": true } : {}) } });
+    else await QuoteRequest.updateOne({ _id: reqId }, { $push: { sellers: entry } }, { strict: false });
+    await notifySellerOfRequest(req, { _id: o._id, phone, businessName: name, active: !!ready, subscriptionStatus: "active", trialActive: false, _kind: "truck" }, { shareCustomerPhone, note });
+    done.push(name);
+  }
+  if (done.length) {
+    await QuoteRequest.updateOne({ _id: reqId, status: { $in: ["new", "working"] } }, { $set: { status: "sent_to_sellers" } });
+    await QuoteRequest.updateOne({ _id: reqId }, { $set: { lastActivityAt: new Date() } });
+    await logMsg(reqId, { from: "admin", to: "seller", text: `📤 Sent to ${done.length} truck(s): ${done.join(", ")}${shareCustomerPhone ? " (customer number shared)" : ""}` });
+  }
+  return done;
+}
 async function notifySellerOfRequest(req, sp, { shareCustomerPhone, note }) {
   const phone = normPhone(sp.phone);
   const ref = qRef(req);
@@ -913,7 +944,7 @@ async function notifySellerOfRequest(req, sp, { shareCustomerPhone, note }) {
     (shareCustomerPhone ? `\n📞 Customer: ${displayPhone(req.customerPhone)}` : "") +
     (note ? `\n\n🗒 ${cut(note, 300)}` : "") +
     `\n\nReply with your best price - ZimQuote will share it with the customer.` +
-    (!sellerIsActive(sp) ? `\n\n💡 You're getting this because you're listed on ZimQuote. Activate ($5/month) to get requests directly.` : ""),
+    (!sellerIsActive(sp) && sp?._kind !== "truck" ? `\n\n💡 You're getting this because you're listed on ZimQuote. Activate ($5/month) to get requests directly.` : ""),
     [{ id: `qd_sp_${reqId}`, title: "💵 Send my price" }, { id: `qd_sn_${reqId}`, title: "❌ Not available" }]);
 }
 

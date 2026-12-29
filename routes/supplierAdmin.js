@@ -4677,6 +4677,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
     { href: "/zq-admin/profile-activity",label: "👁 Profile Activity",   active: t === "Profile Activity" },
     { href: "/zq-admin/school-activity", label: "🏫 School Activity",     active: t === "School Activity" },
     { href: "/zq-admin/alert-templates", label: "📨 Alert Templates",     active: t === "Alert Templates" },
+    { href: "/zq-admin/alert-check",     label: "📲 Alert Check",         active: t === "Alert Check" },
     { href: "/zq-admin/reports-hub",      label: "📊 Reports Hub",       active: t === "Reports Hub" },
     { href: "/zq-admin/presets",         label: "🗂️ Presets",             active: isPresets },
     { href: "/zq-admin/vip-sellers",      label: "🔒 VIP Sellers",         active: t === "VIP Sellers" },
@@ -17742,7 +17743,7 @@ async function _qqOrigin(from = "") {
       const route = j.pickup || j.dropoff ? `: ${j.pickup || "?"}${j.dropoff ? " → " + j.dropoff : ""}` : "";
       return { kind, id, label: j.ref || `ZQA-${id.slice(-4).toUpperCase()}`, href: `/zq-admin/jobs/${id}`, phone: j.customerPhone, name: j.customerName || "",
         text: [`${what}${j.vehicle ? ` (${j.vehicle})` : ""}`, j.details, j.pickup ? `From: ${j.pickup}` : "", j.dropoff ? `To: ${j.dropoff}` : "", j.area].filter(Boolean).join("\n"),
-        city: j.area || "", lastAt: j.source === "admin" ? null : j.createdAt, closable: false, status: j.status, jobsDesk: true,
+        city: j.area || "", lastAt: j.source === "admin" ? null : j.createdAt, closable: false, status: j.status, jobsDesk: true, jobKind: j.kind || "",
         rows: [{ item: _qqCut(`${what}${j.vehicle ? ` (${j.vehicle})` : ""}${route}${!route && j.details ? ` - ${j.details}` : ""}`, 120), qty: 1, unit: "" }] };
     }
     if (kind === "pc") {
@@ -17939,6 +17940,10 @@ ${okPhone ? `<div class="panel"><h3>📥 What ${esc(qd.displayPhone(phone))} sen
     <div class="fg full"><label>Message sent with the PDF (optional - used when they're inside the 24h window)</label><textarea name="caption" rows="2" placeholder="Hi! Here's your quotation. Tap Accept and we'll arrange delivery."></textarea></div>
     <label style="display:block;margin:6px 0"><input type="checkbox" name="forceTemplate" value="1" ${okPhone && !inWin ? "checked" : ""}> 📨 Send as the WhatsApp PDF template (when they haven't messaged in 24h - they get it without replying first)</label>
     ${origin?.closable ? `<label style="display:block;margin:6px 0"><input type="checkbox" name="closeOrigin" value="1" checked> 🔒 Close the original marketplace request ${esc(origin.label)} quietly (stops the "no quotes received" message later)</label>` : ""}
+    <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;padding:10px 12px;margin:10px 0">
+      <button class="btn btn-sm btn-blue" formaction="/zq-admin/quick-quote/partners" formnovalidate data-nolines="1">📤 Ask partners for prices first</button>
+      <small class="muted">Pick trucks, riders, sellers, trades or tutors - as many as you like. They send their prices to you; the customer isn't messaged and their number stays hidden. Then come back and quote the customer.</small>
+    </div>
     <div class="form-actions">
       <button class="btn btn-blue" name="send" value="preview">👁 Preview PDF first</button>
       <button class="btn btn-green" name="send" value="1">📤 Create &amp; send to the customer</button>
@@ -18046,6 +18051,164 @@ router.post("/quick-quote", requireSupplierAdmin, async (req, res) => {
     console.warn("[QUICK QUOTE]", e.message);
     back(e.message);
   }
+});
+
+// ── 📤 Ask partners for prices (trucks, riders, sellers, trades, tutors…) ─────
+// From any job / delivery / truck booking / message: one quiet Quote Desk request
+// per job (reused if you ask again), then the partner picker opens on the right
+// type. Partners reply with prices to YOU; the customer isn't messaged and their
+// number stays hidden unless you tick "share".
+router.post("/quick-quote/partners", requireSupplierAdmin, async (req, res) => {
+  const b = req.body || {};
+  try {
+    const qd = await import("../services/quoteDesk.js");
+    const M = await _qqModels();
+    const origin = await _qqOrigin(String(b.from || ""));
+    let reqId = origin?.kind === "qr" ? origin.id : null;
+    if (!reqId) {
+      const phone = qd.normPhone(b.customerPhone || origin?.phone || "");
+      if (phone.length < 11) throw new Error("Enter the customer's WhatsApp number first.");
+      if (origin && M.QuoteRequest) {
+        const ex = await M.QuoteRequest.findOne({ "origin.kind": origin.kind, "origin.id": origin.id, status: { $in: ["new", "working", "sent_to_sellers", "quoted", "accepted"] } }, { _id: 1 }).lean().catch(() => null);
+        if (ex) reqId = String(ex._id);
+      }
+      if (!reqId) {
+        const doc = await qd.adminQuickRequest({
+          customerPhone: phone, customerName: String(b.customerName || origin?.name || "").trim(),
+          text: String(b.text || "").trim() || origin?.text || "", city: String(b.city || "").trim() || origin?.city || "",
+          lastMsgAt: await _qqLastSeen(phone, origin), origin: origin ? { kind: origin.kind, id: origin.id, label: origin.label } : null,
+          by: req.session?.adminUser || "web-admin"
+        });
+        reqId = String(doc._id);
+      }
+    }
+    // Which partners to show first
+    const jk = origin?.jobKind || "";
+    const q = { sf: "all" };
+    if (origin?.kind === "bj" || jk === "delivery" || jk === "family") q.pt = "biker";
+    else if (jk === "truck") q.pt = "truck";
+    else if (jk === "plumbing") { q.pt = "service"; q.sq = "plumb"; }
+    else if (jk === "electrical") { q.pt = "service"; q.sq = "electric"; }
+    else if (/\b(truck|lorry|tipper|lowbed|removal|moving)\b/i.test(String(b.text || origin?.text || ""))) q.pt = "truck";
+    res.redirect(`/zq-admin/quote-desk/${reqId}?${new URLSearchParams(q)}#find`);
+  } catch (e) {
+    res.redirect(`/zq-admin/quick-quote?${new URLSearchParams({ phone: String(b.customerPhone || ""), from: String(b.from || ""), error: e.message })}#quote`);
+  }
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 📲 ALERT CHECK (/zq-admin/alert-check) - why WhatsApp alerts don't reach you
+// ─────────────────────────────────────────────────────────────────────────────
+// Admin alerts: inside 24 h of YOUR last message to the bot → a normal message;
+// outside → template zq_admin_alert, then zq_ride_update. If Meta refuses the
+// templates (unpaid balance, not approved…) the alert only shows on the web.
+// This page shows each admin number's window + template status, and sends a
+// real test, printing Meta's exact answer.
+// ═════════════════════════════════════════════════════════════════════════════
+const ALERT_CHECK_TEMPLATES = ["zq_admin_alert", "zq_ride_update", "zq_quotation_ready", "zq_customer_update", "zq_quote_update", "supplier_new_request_v2"];
+const META_CODES = {
+  131042: "Meta billing problem - pay the outstanding balance / add a payment method in Business Settings → Billing (WhatsApp Manager → Payment). Until then NO template reaches anyone.",
+  131047: "More than 24 h since that number messaged the bot - only templates get through.",
+  131026: "That number can't receive it (not on WhatsApp, old app, or it blocked the bot).",
+  131049: "Meta held it back (too many marketing messages to this person).",
+  131056: "Too many messages to this number in a short time - wait a little.",
+  132000: "The template's variables don't match what Meta approved.",
+  132001: "This template doesn't exist in English (en) or isn't approved yet.",
+  132005: "Template text too long after filling in the variables.",
+  132015: "Template paused by Meta (low quality).",
+  132016: "Template disabled by Meta.",
+  131031: "WhatsApp account locked / restricted - check WhatsApp Manager.",
+  368: "Account temporarily blocked for policy reasons - check WhatsApp Manager.",
+  190: "Access token expired - make a new permanent token and put it in .env.",
+  100: "Bad request (often a wrong phone-number id or template parameter)."
+};
+async function _alertPhonesAll() {
+  const set = new Set();
+  const n = p => { let d = String(p || "").replace(/\D+/g, ""); if (d.startsWith("0") && d.length === 10) d = "263" + d.slice(1); return d; };
+  try { (await import("../services/zqRequestAlerts.js")).alertPhones().forEach(p => set.add(n(p))); } catch (_) {}
+  try { (await (await import("../services/assuredDesk.js")).adminPhones()).forEach(p => set.add(n(p))); } catch (_) {}
+  try { (await import("../services/quoteDesk.js")).adminPhones().forEach(p => set.add(n(p))); } catch (_) {}
+  if (!set.size) ["263771446827", "263789901058"].forEach(p => set.add(p));
+  return [...set].filter(p => p.length >= 11);
+}
+async function _lastInbound(p) {
+  const c = await PhoneContact.findOne({ phone: p }, { updatedAt: 1 }).lean().catch(() => null);
+  return c?.updatedAt || null;
+}
+function _metaErr(e) {
+  const er = e?.response?.data?.error || {};
+  const code = er.code || er.error_subcode || "";
+  return { code, text: er.error_user_msg || er.message || e?.message || String(e), hint: META_CODES[code] || META_CODES[er.error_subcode] || "" };
+}
+
+async function _alertCheckPage(req, res, results = null) {
+  const phones = await _alertPhonesAll();
+  let st = { map: null, error: "" };
+  try { st = await (await import("../services/zqLeadAlerts.js")).templateStatuses(true); } catch (e) { st = { map: null, error: e.message }; }
+  const rows = await Promise.all(phones.map(async p => {
+    const last = await _lastInbound(p);
+    const open = last && Date.now() - new Date(last).getTime() < 23 * 3600e3;
+    return `<tr><td><strong>${esc(p)}</strong></td>
+      <td>${last ? esc(new Date(last).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Harare" })) : "<span class='muted'>never</span>"}</td>
+      <td>${open ? badge("🟢 Open - normal messages arrive", "green") : badge("🟡 Closed - only templates arrive", "orange")}</td>
+      <td><form method="POST" action="/zq-admin/alert-check/test"><input type="hidden" name="phone" value="${esc(p)}"><button class="btn btn-sm btn-blue">📨 Send test</button></form></td></tr>`;
+  }));
+  const tRows = ALERT_CHECK_TEMPLATES.map(n => {
+    const t = st.map?.[n];
+    return `<tr><td><code>${esc(n)}</code></td><td>${!st.map ? "<span class='muted'>can't read</span>" : t ? badge(t.status, t.status === "APPROVED" ? "green" : t.status === "REJECTED" ? "red" : "orange") : badge("NOT CREATED", "red")}</td>
+      <td>${esc(t?.category || "")}</td><td><small>${esc(t?.reason && t.reason !== "NONE" ? t.reason : "")}</small></td></tr>`;
+  }).join("");
+  const resHtml = results ? `<div class="panel" style="border:2px solid #93c5fd"><h3>📨 Test result for ${esc(results.phone)}</h3>
+    <table><thead><tr><th>Step</th><th>Meta's answer</th><th>What it means</th></tr></thead><tbody>${results.steps.map(s => `<tr>
+      <td>${esc(s.step)}</td><td>${s.ok ? badge("✅ accepted by Meta", "green") : s.skipped ? badge("skipped", "gray") : badge(`❌ ${s.code ? "#" + s.code + " " : ""}refused`, "red")}<br><small>${esc(s.text || "")}</small></td>
+      <td><small>${esc(s.hint || "")}</small></td></tr>`).join("")}</tbody></table>
+    <p style="margin-top:10px;font-size:13px">Now look at the phone ${esc(results.phone)}. <b>"Accepted by Meta"</b> but nothing on the phone means WhatsApp dropped it after accepting. For a normal message that's the 24 h rule (#131047). For a template it is almost always the Meta billing block (#131042) - check WhatsApp Manager → Insights / Payment. Message the bot "hi" from that number once a day to keep normal messages working.</p></div>` : "";
+  res.send(layout("Alert Check", `
+${req.query.error ? `<div class="alert red" style="margin-bottom:14px">❌ ${esc(req.query.error)}</div>` : ""}
+${resHtml}
+<div class="panel"><h3>📲 Why WhatsApp alerts don't reach you</h3>
+  <p class="muted" style="margin-bottom:10px">Every new request shows here on the web straight away. On WhatsApp: if you messaged the bot from that number in the last 24 h you get a normal message. Otherwise WhatsApp only allows an approved <b>template</b> (<code>zq_admin_alert</code>, then <code>zq_ride_update</code>). If Meta refuses the templates - most often an unpaid Meta balance or a template that isn't approved - the alert never arrives.</p>
+  <div style="overflow-x:auto"><table><thead><tr><th>Admin number</th><th>Last message from it to the bot</th><th>24 h window</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
+  <p class="muted" style="font-size:12px;margin-top:8px">Numbers come from <code>ZQ_REQUEST_ALERT_PHONES</code>, <code>ZQ_ASSURED_ADMIN_PHONES</code> and <code>ZQ_QUOTE_ADMINS</code> / <code>ZQ_ADMIN_PHONE</code> in .env (defaults 0771 446 827 and 0789 901 058).</p>
+</div>
+<div class="panel"><h3>🧾 Templates the alerts use</h3>
+  ${st.error ? `<div class="alert red" style="margin-bottom:8px">Couldn't read templates from Meta: ${esc(st.error)}</div>` : ""}
+  <table><thead><tr><th>Template</th><th>Status at Meta</th><th>Category</th><th>Reason</th></tr></thead><tbody>${tRows}</tbody></table>
+  <p class="muted" style="font-size:12px;margin-top:8px">Not created / rejected → submit it on <a class="btn-link" href="/zq-admin/alert-templates">📨 Alert Templates</a>.</p>
+</div>`));
+}
+router.get("/alert-check", requireSupplierAdmin, async (req, res) => {
+  try { await _alertCheckPage(req, res); } catch (e) { res.send(layout("Alert Check", `<div class="alert red">${esc(e.message)}</div>`)); }
+});
+router.post("/alert-check/test", requireSupplierAdmin, async (req, res) => {
+  try {
+    let p = String(req.body?.phone || "").replace(/\D+/g, "");
+    if (p.startsWith("0") && p.length === 10) p = "263" + p.slice(1);
+    if (!(await _alertPhonesAll()).includes(p)) throw new Error("That number isn't one of the admin alert numbers.");
+    const steps = [];
+    const last = await _lastInbound(p);
+    const open = last && Date.now() - new Date(last).getTime() < 23 * 3600e3;
+    const when = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Harare" });
+    // 1) normal message (only meaningful inside the window)
+    if (open) {
+      try { await axios.post(`https://graph.facebook.com/v24.0/${process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID || process.env.PHONE_NUMBER_ID}/messages`,
+          { messaging_product: "whatsapp", to: p, type: "text", text: { body: `✅ ZimQuote alert test (normal message) · ${when}` } },
+          { headers: { Authorization: `Bearer ${process.env.META_ACCESS_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN}`, "Content-Type": "application/json" }, timeout: 15000 });
+        steps.push({ step: "1. Normal message (24 h window is open)", ok: true, text: "", hint: "Should arrive now." });
+      } catch (e) { const m = _metaErr(e); steps.push({ step: "1. Normal message", ok: false, ...m }); }
+    } else steps.push({ step: "1. Normal message", skipped: true, text: "", hint: "Skipped - this number hasn't messaged the bot in 24 h, so WhatsApp would drop it. Send the bot \"hi\" from it to open the window." });
+    // 2) + 3) the two admin templates, sent directly (no "approved?" shortcut) so Meta answers
+    const LA = await import("../services/zqLeadAlerts.js");
+    for (const [i, name, vars, payloads] of [
+      [2, "zq_admin_alert", ["🧪 Alert test", `Test from Admin → Alert check at ${when}`, "TEST"], ["qda_desk"]],
+      [3, process.env.ZQ_ASSURED_TEMPLATE || "zq_ride_update", ["TEST", `ZimQuote alert test at ${when}`], []]
+    ]) {
+      try { await LA.sendTemplate(p, name, vars, payloads); steps.push({ step: `${i}. Template ${name}`, ok: true, text: "", hint: "Should arrive even outside the 24 h window." }); }
+      catch (e) { const m = _metaErr(e); steps.push({ step: `${i}. Template ${name}`, ok: false, ...m }); }
+    }
+    console.log(`[ALERT CHECK] ${p}: ${steps.map(s => `${s.step}=${s.ok ? "ok" : s.skipped ? "skip" : "#" + (s.code || "?")}`).join(" | ")}`);
+    await _alertCheckPage(req, res, { phone: p, steps });
+  } catch (e) { res.redirect(`/zq-admin/alert-check?error=${encodeURIComponent(e.message)}`); }
 });
 
 registerBikerAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });

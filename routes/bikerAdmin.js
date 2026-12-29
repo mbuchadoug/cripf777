@@ -1008,6 +1008,8 @@ ${j.disputed ? `<div class="panel" style="border:2px solid #fecaca">
   <div class="panel">
     <h3>Actions</h3>
     <p style="margin-bottom:12px"><a class="btn btn-sm btn-blue" href="/zq-admin/quick-quote?from=bj:${id}">🧾 Quote the customer yourself (PDF)</a> <small class="muted">- reaches them even outside the 24h window</small></p>
+    <form method="POST" action="/zq-admin/quick-quote/partners" style="margin-bottom:12px"><input type="hidden" name="from" value="bj:${id}">
+      <button class="btn btn-sm btn-gray">📤 Ask riders / trucks of my choice for prices</button> <small class="muted">- they reply to you, the customer's number stays hidden</small></form>
     ${j.status === "open" ? `
     <form method="POST" action="/zq-admin/biker-jobs/${id}/assign" class="filter-form" style="margin-bottom:12px">
       <select name="riderId" required><option value="">Assign a rider…</option>${riders.map(r => `<option value="${r._id}">${esc(String(r.businessName || "").replace(/\s*\(Rider\)$/i, ""))} · ${esc(r.bike?.plate || "")}${r.riderActive === false ? " (offline)" : ""}</option>`).join("")}</select>
