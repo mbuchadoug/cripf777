@@ -4627,6 +4627,7 @@ const isPresets     = t === "Presets" || t.startsWith("Preset:");
     { href: "/zq-admin",                 label: "📊 Dashboard",          active: isDashboard },
     { href: "/zq-admin/quote-desk",      label: "📝 Quote Desk",         active: isQuoteDesk },
     { href: "/zq-admin/quick-quote",     label: "⚡ Quick Quote",        active: t === "Quick Quote" },
+    { href: "/zq-admin/partner-jobs",    label: "📤 Partner Jobs",       active: t === "Partner Jobs" },
     { href: "/zq-admin/inbox",           label: "💬 Inbox",              active: t === "Inbox" || t.startsWith("Inbox:") },
     { href: "/zq-admin/verify",          label: "🛡️ Verify",             active: t === "Verify" || t.startsWith("Verify:") },
     { href: "/zq-admin/jobs",            label: "✅ Jobs Desk",          active: t === "Jobs Desk" || t === "New Job" || t === "Partner Payouts" || t.startsWith("Job:") },
@@ -7608,6 +7609,15 @@ router.get("/search-logs/contact/:phone", requireSupplierAdmin, async (req, res)
                 Open this search →
               </a>
             </div>
+            ${(() => {
+              const _jm = String(l.meta?.activity?.link || "").match(/^\/zq-admin\/jobs\/([a-f0-9]{24})/);
+              if (_jm) return `<form method="POST" action="/zq-admin/quick-quote/partners" style="margin-top:8px"><input type="hidden" name="from" value="aj:${_jm[1]}"><input type="hidden" name="customerPhone" value="${esc(l.phone)}"><button class="btn btn-sm btn-gray">📤 Ask trucks / riders / trades for prices</button></form>`;
+              if (l.meta?.activity || String(l.rawText || "").trim().length < 4) return "";
+              return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+                <a class="btn btn-sm btn-gray" href="/zq-admin/quick-quote?from=sl:${l._id}">🧾 Quote it</a>
+                <form method="POST" action="/zq-admin/quick-quote/partners" style="display:inline"><input type="hidden" name="from" value="sl:${l._id}"><input type="hidden" name="customerPhone" value="${esc(l.phone)}"><button class="btn btn-sm btn-gray">📤 Ask partners</button></form>
+                <a class="btn btn-sm btn-gray" href="/zq-admin/push-job?from=sl:${l._id}">🚚 Push to Jobs Desk</a></div>`;
+            })()}
           </div>
         `).join("") || `<div class="alert">No logs found for this contact.</div>`}
       </div>
@@ -7664,7 +7674,7 @@ router.get("/search-logs/:id", requireSupplierAdmin, async (req, res) => {
           <p><strong>Contact:</strong>
             <a href="/zq-admin/search-logs/contact/${esc(log.phone)}">${esc(log.phone)}</a>
           </p>
-          <p><strong>Command:</strong> ${esc(log.rawText || "-")} <a class="btn btn-sm btn-blue" style="margin-left:8px" href="/zq-admin/quick-quote?from=sl:${log._id}">🧾 Quote this</a></p>
+          <p><strong>Command:</strong> ${esc(log.rawText || "-")} <a class="btn btn-sm btn-blue" style="margin-left:8px" href="/zq-admin/quick-quote?from=sl:${log._id}">🧾 Quote this</a> <a class="btn btn-sm btn-gray" href="/zq-admin/push-job?from=sl:${log._id}">🚚 Push to Jobs Desk</a></p>
           <p><strong>Time:</strong> ${new Date(log.createdAt).toLocaleString()}</p>
           <p><strong>Flow:</strong> ${esc(log.flow || "-")}</p>
           <p><strong>Session:</strong> ${esc(log.sessionState || "-")}</p>
@@ -8352,7 +8362,7 @@ router.get("/search-logs/:id", requireSupplierAdmin, async (req, res) => {
           <h3>🔎 Search Details</h3>
 
           <p><strong>Contact:</strong> <a href="/zq-admin/search-logs/contact/${esc(log.phone)}">${esc(log.phone)}</a></p>
-          <p><strong>Command:</strong> ${esc(log.rawText || "-")} <a class="btn btn-sm btn-blue" style="margin-left:8px" href="/zq-admin/quick-quote?from=sl:${log._id}">🧾 Quote this</a></p>
+          <p><strong>Command:</strong> ${esc(log.rawText || "-")} <a class="btn btn-sm btn-blue" style="margin-left:8px" href="/zq-admin/quick-quote?from=sl:${log._id}">🧾 Quote this</a> <a class="btn btn-sm btn-gray" href="/zq-admin/push-job?from=sl:${log._id}">🚚 Push to Jobs Desk</a></p>
           <p><strong>Time:</strong> ${new Date(log.createdAt).toLocaleString()}</p>
           <p><strong>Flow:</strong> ${esc(log.flow)}</p>
           <p><strong>Session:</strong> ${esc(log.sessionState || "-")}</p>
@@ -17740,11 +17750,13 @@ async function _qqOrigin(from = "") {
       const j = await M.AssuredJob.findById(id).lean();
       if (!j) return null;
       const what = { truck: "Truck hire", delivery: "Delivery", plumbing: "Plumbing", electrical: "Electrical", family: "Family delivery" }[j.kind] || "Job";
+      let _veh = j.vehicle || "";
+      try { const T = await import("../services/truckTypes.js"); const v = T.vehicleBy?.(_veh); if (v) _veh = v.label; } catch (_) {}
       const route = j.pickup || j.dropoff ? `: ${j.pickup || "?"}${j.dropoff ? " → " + j.dropoff : ""}` : "";
       return { kind, id, label: j.ref || `ZQA-${id.slice(-4).toUpperCase()}`, href: `/zq-admin/jobs/${id}`, phone: j.customerPhone, name: j.customerName || "",
-        text: [`${what}${j.vehicle ? ` (${j.vehicle})` : ""}`, j.details, j.pickup ? `From: ${j.pickup}` : "", j.dropoff ? `To: ${j.dropoff}` : "", j.area].filter(Boolean).join("\n"),
+        text: [`${what}${_veh ? ` (${_veh})` : ""}`, j.details, j.pickup ? `From: ${j.pickup}` : "", j.dropoff ? `To: ${j.dropoff}` : "", j.area].filter(Boolean).join("\n"),
         city: j.area || "", lastAt: j.source === "admin" ? null : j.createdAt, closable: false, status: j.status, jobsDesk: true, jobKind: j.kind || "",
-        rows: [{ item: _qqCut(`${what}${j.vehicle ? ` (${j.vehicle})` : ""}${route}${!route && j.details ? ` - ${j.details}` : ""}`, 120), qty: 1, unit: "" }] };
+        rows: [{ item: _qqCut(`${what}${_veh ? ` (${_veh})` : ""}${route}${!route && j.details ? ` - ${j.details}` : ""}`, 120), qty: 1, unit: "" }] };
     }
     if (kind === "pc") {
       const c = await PhoneContact.findById(id).lean();
@@ -17942,6 +17954,7 @@ ${okPhone ? `<div class="panel"><h3>📥 What ${esc(qd.displayPhone(phone))} sen
     ${origin?.closable ? `<label style="display:block;margin:6px 0"><input type="checkbox" name="closeOrigin" value="1" checked> 🔒 Close the original marketplace request ${esc(origin.label)} quietly (stops the "no quotes received" message later)</label>` : ""}
     <div style="background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;padding:10px 12px;margin:10px 0">
       <button class="btn btn-sm btn-blue" formaction="/zq-admin/quick-quote/partners" formnovalidate data-nolines="1">📤 Ask partners for prices first</button>
+      <button class="btn btn-sm btn-gray" formaction="/zq-admin/push-job" formmethod="get" formnovalidate data-nolines="1">🚚 Push to Jobs Desk</button>
       <small class="muted">Pick trucks, riders, sellers, trades or tutors - as many as you like. They send their prices to you; the customer isn't messaged and their number stays hidden. Then come back and quote the customer.</small>
     </div>
     <div class="form-actions">
@@ -18209,6 +18222,133 @@ router.post("/alert-check/test", requireSupplierAdmin, async (req, res) => {
     console.log(`[ALERT CHECK] ${p}: ${steps.map(s => `${s.step}=${s.ok ? "ok" : s.skipped ? "skip" : "#" + (s.code || "?")}`).join(" | ")}`);
     await _alertCheckPage(req, res, { phone: p, steps });
   } catch (e) { res.redirect(`/zq-admin/alert-check?error=${encodeURIComponent(e.message)}`); }
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 🚚 PUSH TO JOBS DESK  (/zq-admin/push-job)
+// A search message / first message / marketplace request / delivery / any typed
+// request → a Jobs Desk booking (truck, rider delivery, plumber, electrician,
+// groceries). Created quietly: the customer isn't messaged until you set the
+// price on the Jobs Desk (or message them from there).
+// ═════════════════════════════════════════════════════════════════════════════
+const PJ_KINDS = [["truck", "🚚 Truck / van hire"], ["delivery", "🏍️ Rider / delivery"], ["plumbing", "🔧 Plumber"], ["electrical", "⚡ Electrician"], ["family", "🛒 Grocery shopping"]];
+function _pjGuessKind(t = "") {
+  const s = String(t).toLowerCase();
+  if (/\b(truck|lorry|tipper|lowbed|flat ?bed|ton|tonne|move|moving|removal|furniture|relocat|transport (?:my|a|the|goods|car)|car carrier|haul)\b/.test(s)) return "truck";
+  if (/\b(plumb|leak|geyser|pipe|toilet|tap|drain|blocked|sewer|borehole pump)\b/.test(s)) return "plumbing";
+  if (/\b(electric|wiring|rewire|socket|plug|db board|breaker|power cut|no power|light fitting|zesa)\b/.test(s)) return "electrical";
+  if (/\b(grocer|groceries|shopping list|supermarket)\b/.test(s)) return "family";
+  return "delivery";
+}
+router.get("/push-job", requireSupplierAdmin, async (req, res) => {
+  try {
+    const origin = await _qqOrigin(String(req.query.from || ""));
+    if (origin?.kind === "aj") return res.redirect(`/zq-admin/jobs/${origin.id}`);
+    const qd = await import("../services/quoteDesk.js");
+    const phone = qd.normPhone(req.query.customerPhone || req.query.phone || origin?.phone || "");
+    const text = String(req.query.text || origin?.text || "").trim();
+    const kind = PJ_KINDS.some(k => k[0] === req.query.kind) ? req.query.kind : (origin?.kind === "bj" ? "delivery" : _pjGuessKind(text));
+    let route = { task: "", pickup: "", dropoff: "" }, veh = "", VEH = [];
+    try { route = (await import("../services/bikerPlaces.js")).parseWhatWhere(text.replace(/\n+/g, ", ")); } catch (_) {}
+    if (origin?.kind === "bj") {
+      const bjp = (origin.text.match(/From: (.+)/) || [])[1], bjd = (origin.text.match(/To: (.+)/) || [])[1];
+      route = { task: origin.rows?.[0]?.item || "", pickup: bjp || route.pickup, dropoff: bjd || route.dropoff };
+    }
+    try { const T = await import("../services/truckTypes.js"); veh = T.vehicleFromText(text) || ""; VEH = T.VEHICLES || []; } catch (_) {}
+    const opt = (v, l, sel) => `<option value="${esc(v)}" ${sel ? "selected" : ""}>${esc(l)}</option>`;
+    res.send(layout("Push to Jobs Desk", `
+${req.query.error ? `<div class="alert red" style="margin-bottom:14px">❌ ${esc(req.query.error)}</div>` : ""}
+<div class="panel">
+  <h3>🚚 Push to the Jobs Desk ${origin ? `<small class="muted">from ${esc(QQ_KIND[origin.kind]?.[0] || origin.kind)} ${esc(origin.label || "")}</small>` : ""}</h3>
+  <p class="muted" style="margin:4px 0 12px">Turns a message into a Jobs Desk booking. <b>The customer isn't messaged</b> - on the Jobs Desk you then 📤 ask trucks / riders / trades for prices, set the customer's price (they get the pay card), and assign the partner.</p>
+  <form method="POST" action="/zq-admin/push-job" class="edit-form">
+    <input type="hidden" name="from" value="${origin ? esc(`${origin.kind}:${origin.id}`) : ""}">
+    <div class="form-grid">
+      <div class="fg"><label>Service *</label><select name="kind">${PJ_KINDS.map(([k, l]) => opt(k, l, k === kind)).join("")}</select></div>
+      <div class="fg"><label>Customer WhatsApp *</label><input name="customerPhone" required value="${esc(phone.length >= 11 ? qd.displayPhone(phone) : "")}" placeholder="0772 123 456"></div>
+      <div class="fg"><label>Customer name</label><input name="customerName" value="${esc(origin?.name || req.query.customerName || "")}"></div>
+    </div>
+    <div class="form-grid">
+      <div class="fg"><label>From / pickup <small class="muted">(truck &amp; delivery)</small></label><input name="pickup" value="${esc(route.pickup || "")}" placeholder="Mbare"></div>
+      <div class="fg"><label>To / drop-off</label><input name="dropoff" value="${esc(route.dropoff || "")}" placeholder="Ruwa"></div>
+      <div class="fg"><label>Truck size</label><select name="vehicle">${opt("", "- not sure / not a truck -", !veh)}${VEH.map(v => opt(v.code, `${v.icon} ${v.label}`, v.code === veh)).join("")}</select></div>
+    </div>
+    <div class="fg full"><label>Area / address <small class="muted">(plumber, electrician, groceries)</small></label><input name="area" value="${esc(origin?.city || "")}" placeholder="12 Main Rd, Avondale"></div>
+    <div class="fg full"><label>What's needed * <small class="muted">(fix the wording - partners see this, never the customer's number)</small></label><textarea name="details" rows="4" required>${esc(text)}</textarea></div>
+    <div class="form-actions"><button class="btn btn-green">🚚 Create on the Jobs Desk</button> <a class="btn-reset" href="/zq-admin/jobs">Jobs Desk</a></div>
+  </form>
+</div>`));
+  } catch (e) { res.send(layout("Push to Jobs Desk", `<div class="alert red">${esc(e.message)}</div>`)); }
+});
+router.post("/push-job", requireSupplierAdmin, async (req, res) => {
+  const b = req.body || {};
+  try {
+    const AD = await import("../services/assuredDesk.js");
+    const by = req.session?.adminUser || "web-admin";
+    const origin = await _qqOrigin(String(b.from || ""));
+    const job = await AD.createJob({
+      kind: String(b.kind || ""), customerPhone: String(b.customerPhone || ""), customerName: String(b.customerName || ""),
+      pickup: String(b.pickup || ""), dropoff: String(b.dropoff || ""), details: String(b.details || ""), area: String(b.area || ""),
+      vehicle: String(b.vehicle || ""), source: "admin", createdBy: `${by}${origin ? ` · from ${origin.label || origin.kind}` : ""}`, alertAdmins: false
+    });
+    if (origin?.kind === "bj") {
+      try { const BJ = (await import("../models/bikerJob.js")).default; await BJ.updateOne({ _id: origin.id }, { $push: { history: { at: new Date(), by: "admin", event: "note", note: `🚚 Moved to the Jobs Desk as ${job.ref}` } } }); } catch (_) {}
+    }
+    if (origin?.kind === "br" && origin.closable) {
+      await BuyerRequest.updateOne({ _id: origin.id, status: "open" }, { $set: { status: "closed", adminNote: `Moved to the Jobs Desk as ${job.ref} by ${by}` } }, { strict: false }).catch(() => {});
+    }
+    res.redirect(`/zq-admin/jobs/${job._id}?ok=${encodeURIComponent(`${job.ref} created (the customer wasn't messaged). Next: 📤 ask partners for prices, then set the customer's price.`)}`);
+  } catch (e) {
+    res.redirect(`/zq-admin/push-job?${new URLSearchParams({ from: String(b.from || ""), customerPhone: String(b.customerPhone || ""), text: String(b.details || ""), kind: String(b.kind || ""), error: e.message })}`);
+  }
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 📤 PARTNER JOBS (/zq-admin/partner-jobs) - everything you've sent to trucks,
+// riders, sellers, trades… and what they answered. One place to follow up.
+// ═════════════════════════════════════════════════════════════════════════════
+router.get("/partner-jobs", requireSupplierAdmin, async (req, res) => {
+  try {
+    const M = await _qqModels();
+    const qd = await import("../services/quoteDesk.js");
+    const f = ["waiting", "replied", "chosen", "all"].includes(req.query.f) ? req.query.f : "all";
+    const pt = ["", "truck", "biker", "other"].includes(String(req.query.pt || "")) ? String(req.query.pt || "") : "";
+    const since = new Date(Date.now() - (Number(req.query.days) > 0 ? Math.min(Number(req.query.days), 90) : 14) * 86400e3);
+    const list = M.QuoteRequest ? await M.QuoteRequest.find({ "sellers.0": { $exists: true }, lastActivityAt: { $gte: since } }).sort({ lastActivityAt: -1 }).limit(150).lean() : [];
+    // riders are SupplierProfiles with profileType "biker"
+    const sids = [...new Set(list.flatMap(r => (r.sellers || []).filter(s => s.partnerType !== "truck").map(s => String(s.supplierId || ""))).filter(_qqIsId))];
+    const bikers = new Set((await SupplierProfile.find({ _id: { $in: sids }, profileType: "biker" }, { _id: 1 }).lean().catch(() => [])).map(x => String(x._id)));
+    const typeOf = s => s.partnerType === "truck" ? "truck" : bikers.has(String(s.supplierId)) ? "biker" : "other";
+    let rows = list.map(r => {
+      const ps = (r.sellers || []).filter(s => !pt || typeOf(s) === pt);
+      const replied = ps.filter(s => s.status === "replied" || s.status === "chosen");
+      const prices = replied.map(s => s.replyTotal).filter(n => typeof n === "number");
+      return { r, ps, replied, chosen: ps.find(s => s.status === "chosen"), best: prices.length ? Math.min(...prices) : null };
+    }).filter(x => x.ps.length);
+    if (f === "waiting") rows = rows.filter(x => !x.replied.length && !x.chosen);
+    if (f === "replied") rows = rows.filter(x => x.replied.length && !x.chosen);
+    if (f === "chosen") rows = rows.filter(x => x.chosen);
+    const icon = s => typeOf(s) === "truck" ? "🚚" : typeOf(s) === "biker" ? "🏍️" : "🏪";
+    const stIcon = s => s.status === "chosen" ? "✅" : s.status === "replied" ? "💬" : s.status === "declined" ? "❌" : "⏳";
+    const link = (k, v, label) => { const q = new URLSearchParams({ f, pt, ...(req.query.days ? { days: req.query.days } : {}), [k]: v }); return `<a class="btn btn-sm ${({ f, pt })[k] === v ? "btn-blue" : "btn-gray"}" href="/zq-admin/partner-jobs?${q}">${label}</a>`; };
+    const body = rows.map(({ r, ps, replied, chosen, best }) => {
+      const o = r.origin || {};
+      const from = o.kind === "aj" ? `<a class="btn-link" href="/zq-admin/jobs/${esc(String(o.id))}">✅ ${esc(o.label || "Jobs Desk")}</a>` : o.kind === "bj" ? `<a class="btn-link" href="/zq-admin/biker-jobs/${esc(String(o.id))}">📦 ${esc(o.label || "Delivery")}</a>` : `<small class="muted">${esc(QQ_KIND[o.kind]?.[0] || "📝 Quote Desk")}</small>`;
+      return `<tr>
+        <td><a class="btn-link" href="/zq-admin/quote-desk/${r._id}"><strong>${esc(r.ref || "")}</strong></a><br>${from}<br><small class="muted">${_qqWhen(r.lastActivityAt || r.createdAt)}</small></td>
+        <td style="max-width:300px">${esc(_qqCut(r.text, 140))}<br><small class="muted">👤 ${esc(qd.displayPhone(r.customerPhone))}</small></td>
+        <td style="font-size:12px;line-height:1.6">${ps.map(s => `${stIcon(s)} ${icon(s)} ${esc(_qqCut(s.name, 28))}${typeof s.replyTotal === "number" ? ` · <b>${_qqMoney(s.replyTotal)}</b>` : s.replyText ? ` · <i>${esc(_qqCut(s.replyText, 40))}</i>` : ""}`).join("<br>")}</td>
+        <td>${chosen ? badge(`✅ ${_qqCut(chosen.name, 18)}`, "green") : replied.length ? badge(`💬 ${replied.length}/${ps.length} replied`, "blue") : badge(`⏳ 0/${ps.length}`, "orange")}${best !== null ? `<br><small>best ${_qqMoney(best)}</small>` : ""}</td>
+        <td><a class="btn btn-sm btn-blue" href="/zq-admin/quote-desk/${r._id}">Open</a></td></tr>`;
+    }).join("");
+    res.send(layout("Partner Jobs", `
+<div class="panel"><h3>📤 Partner Jobs <span class="count">${rows.length}</span> <small class="muted">- what you sent to trucks, riders, sellers &amp; trades, and what they answered</small></h3>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">${link("f", "all", "All")}${link("f", "waiting", "⏳ Waiting for replies")}${link("f", "replied", "💬 Replied - choose one")}${link("f", "chosen", "✅ Chosen")}
+    <span style="width:12px"></span>${link("pt", "", "Everyone")}${link("pt", "truck", "🚚 Trucks")}${link("pt", "biker", "🏍️ Riders")}${link("pt", "other", "🏪 Sellers &amp; trades")}</div>
+  <p class="muted" style="font-size:12px;margin-bottom:8px">Last ${Number(req.query.days) > 0 ? Math.min(Number(req.query.days), 90) : 14} days. To send a job: open it on the Jobs Desk / Deliveries / Quote Desk and tap 📤 Ask partners - or from ⚡ Quick Quote and 🔎 Search Logs.</p>
+  ${rows.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Request</th><th>What</th><th>Partners · price / note</th><th>Status</th><th></th></tr></thead><tbody>${body}</tbody></table></div>` : `<p class="muted">Nothing here yet.</p>`}
+</div>`));
+  } catch (e) { res.send(layout("Partner Jobs", `<div class="alert red">${esc(e.message)}</div>`)); }
 });
 
 registerBikerAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });

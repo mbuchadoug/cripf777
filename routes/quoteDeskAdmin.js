@@ -14,7 +14,7 @@
 import QuoteRequest from "../models/quoteRequest.js";
 import SupplierProfile from "../models/supplierProfile.js";
 import {
-  suggestSellers, sendToSellers, sendToTrucks, buildAndSendQuote, messageCustomer, messageSeller,
+  suggestSellers, sendToSellers, sendToTrucks, chooseSeller, buildAndSendQuote, messageCustomer, messageSeller,
   forwardSellerReply, shareContacts, setStatus, adminCreateRequest, parseQuoteLines,
   quoteRequestLink, quotePlainLink, quoteWebLink, getQuoteShortLink, createQuoteShortLink, QUOTE_SHORT_MESSAGE,
   qRef, displayPhone, normPhone, resendQuote, sendDraftQuote, discardDraftQuote,
@@ -262,17 +262,19 @@ ${nav("new")}${flash(req)}
           <td><small>${esc(s.profileType || "")}</small></td><td>${x.score}</td></tr>`;
       }).join("");
 
+      const isJobOrigin = r.origin?.kind === "aj";
       const sellerRows = (r.sellers || []).map(s => {
         const sid = String(s.supplierId || "");
         const ok = isId(sid);
         const lineText = (s.replyLines || []).map(l => `${l.item} x ${l.qty} @ ${Number(l.unit).toFixed(2)}`).join("\n");
         const linesTbl = (s.replyLines || []).length ? `<table style="font-size:12px;margin:4px 0"><tbody>${s.replyLines.map(l => `<tr><td>${esc(l.item)}</td><td>×${l.qty}</td><td>${money(l.unit)}</td><td><strong>${money(l.total)}</strong></td></tr>`).join("")}<tr><td colspan="3"><strong>Total</strong></td><td><strong>${money(s.replyTotal)}</strong></td></tr></tbody></table>${s.replyPdf ? `<a class="btn-link" href="${esc(s.replyPdf)}" target="_blank">📄 Seller's PDF</a> ` : ""}<button type="button" class="btn btn-sm btn-green" style="margin-top:4px" data-lines="${esc(lineText)}" data-sid="${esc(sid)}" onclick="useLines(this)">⬇ Use these prices</button>` : "";
         return `<tr><td><strong>${ok ? `<a class="btn-link" href="/zq-admin/${s.partnerType === "truck" ? "trucks" : "suppliers"}/${sid}" target="_blank">${esc(s.name)}</a>` : esc(s.name)}</strong>${s.partnerType === "truck" ? " 🚚" : ""}<br><small>${esc(displayPhone(s.phone))}</small>${s.wasActive ? "" : " " + badge("unpaid", "orange")}${s.heldForTrial ? " " + badge("🧪 trial - masked", "purple") : ""}</td>
-          <td>${badge(s.status, s.status === "replied" ? "green" : s.status === "declined" ? "gray" : "blue")}<br><small class="muted">${ago(s.replyAt || s.sentAt)}</small></td>
+          <td>${badge(s.status === "chosen" ? "✅ chosen" : s.status, s.status === "replied" || s.status === "chosen" ? "green" : s.status === "declined" ? "gray" : "blue")}<br><small class="muted">${ago(s.replyAt || s.sentAt)}</small></td>
           <td style="max-width:330px">${linesTbl}${s.replyText && !linesTbl ? `<div style="white-space:pre-wrap">${esc(s.replyText)}</div>` : ""}${s.replyImage ? `<a href="${esc(s.replyImage)}" target="_blank"><img src="${esc(s.replyImage)}" style="max-width:120px;border-radius:6px;margin-top:4px"></a>` : ""}${!s.replyText && !s.replyImage ? "<span class='muted'>-</span>" : ""}
             ${s.replyText ? `<br><button type="button" class="btn btn-sm btn-gray" style="margin-top:6px" onclick="useReply(${JSON.stringify(s.replyText).replace(/"/g, "&quot;")},'${sid}')">⬇ Use in quote</button>` : ""}</td>
           <td><small>${s.customerPhoneShared ? "✅ has customer #" : "🔒 no customer #"}<br>${s.sellerPhoneShared ? "✅ customer has theirs" : "🔒 customer hasn't theirs"}</small></td>
           <td>${ok ? `
+            ${s.status !== "chosen" && s.status !== "declined" ? `<form method="POST" action="/zq-admin/quote-desk/${id}/choose" style="display:flex;gap:4px;margin-bottom:4px" onsubmit="return confirm('Choose ${esc(String(s.name || "this partner").replace(/['"\\]/g, ""))}${typeof s.replyTotal === "number" ? " at " + money(s.replyTotal) : ""}?${isJobOrigin ? " On a PAID Jobs Desk booking they are assigned and the customer gets their contact." : ""}')"><input type="hidden" name="sid" value="${sid}"><input name="note" placeholder="Note to them (optional)" style="flex:1;min-width:90px"><button class="btn btn-sm btn-green">✅ Choose</button></form>` : ""}
             ${s.replyText || s.replyImage ? `<form method="POST" action="/zq-admin/quote-desk/${id}/forward" style="margin-bottom:4px"><input type="hidden" name="sid" value="${sid}"><button class="btn btn-sm btn-blue">📤 Forward price</button></form>` : ""}
             <form method="POST" action="/zq-admin/quote-desk/${id}/share" style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:4px"><input type="hidden" name="sid" value="${sid}">
               <button class="btn btn-sm btn-gray" name="mode" value="c" title="Seller gets customer's number">➡️ Give seller cust #</button>
@@ -430,8 +432,11 @@ ${nav("")}${flash(req)}
 
 ${booksPanel}
 
-${(r.sellers || []).length ? `<div class="panel"><h3>🏪 Sellers on this request <span class="count">${r.sellers.length}</span></h3>
-  <p class="muted" style="font-size:12px">Prices come to you, not the customer. You choose: forward, quote, or connect - and who gets whose number.</p>
+${r.origin?.kind && r.origin?.id ? `<div class="panel" style="background:#f0f9ff;border:1px solid #bae6fd">🔗 Linked to ${r.origin.kind === "aj" ? "✅ Jobs Desk booking" : r.origin.kind === "bj" ? "📦 Delivery" : r.origin.kind === "br" ? "🛒 Marketplace request" : r.origin.kind === "sl" ? "🔎 Search message" : "📇 First message"} <strong>${esc(r.origin.label || "")}</strong>
+  ${r.origin.kind === "aj" ? `<a class="btn btn-sm btn-blue" style="margin-left:8px" href="/zq-admin/jobs/${esc(String(r.origin.id))}">Open on the Jobs Desk</a> <small class="muted">- ✅ Choose a partner here: if the booking is paid they are assigned straight away; if not, they're saved as the pick and their price as the payout.</small>`
+    : r.origin.kind === "bj" ? `<a class="btn btn-sm btn-blue" style="margin-left:8px" href="/zq-admin/biker-jobs/${esc(String(r.origin.id))}">Open the delivery</a>` : ""}</div>` : ""}
+${(r.sellers || []).length ? `<div class="panel"><h3>🏪 Partners on this request <span class="count">${r.sellers.length}</span></h3>
+  <p class="muted" style="font-size:12px">Prices and notes come to you, not the customer. ✅ <b>Choose</b> one, forward a price, message them (reaches them even outside 24 h), or connect - you decide who gets whose number.</p>
   <div style="overflow-x:auto"><table><thead><tr><th>Seller</th><th>Status</th><th>Reply</th><th>Numbers</th><th>Actions</th></tr></thead><tbody>${sellerRows}</tbody></table></div></div>` : ""}
 
 ${findPanel}
@@ -486,9 +491,12 @@ ${OPEN.includes(r.status) ? await (async () => {
 
   // ── Actions ───────────────────────────────────────────────────────────────
   const act = (path, fn) => router.post(`/quote-desk/:id/${path}`, requireSupplierAdmin, async (req, res) => {
-    const back = `/zq-admin/quote-desk/${req.params.id}`;
-    try { if (!isId(req.params.id)) throw new Error("Bad id"); go(res, back, "success", (await fn(req)) || "Done."); }
-    catch (e) { go(res, back, "error", e.message); }
+    // Actions started on the Jobs Desk page (e.g. ✅ Choose) go back there
+    const jb = String(req.body?.back || "");
+    const toJobs = /^\/zq-admin\/jobs\/[a-f0-9]{24}$/.test(jb);
+    const back = toJobs ? jb : `/zq-admin/quote-desk/${req.params.id}`;
+    try { if (!isId(req.params.id)) throw new Error("Bad id"); go(res, back, toJobs ? "ok" : "success", (await fn(req)) || "Done."); }
+    catch (e) { go(res, back, toJobs ? "err" : "error", e.message); }
   });
 
   act("move", async req => {
@@ -569,8 +577,15 @@ ${OPEN.includes(r.status) ? await (async () => {
   act("discard-draft", async req => { await discardDraftQuote(req.params.id); return "Preview discarded."; });
   act("seller-message", async req => {
     if (!isId(req.body.sid)) throw new Error("Bad seller");
-    await messageSeller(req.params.id, req.body.sid, String(req.body.text || "").trim());
-    return "Sent to the seller.";
+    const via = await messageSeller(req.params.id, req.body.sid, String(req.body.text || "").trim());
+    if (via === "failed") throw new Error("Couldn't reach them - they're outside the 24 h window and the template was refused (see 📲 Alert Check).");
+    return via && !["buttons", "text"].includes(via) ? `Sent as a WhatsApp template (${via}) - they hadn't messaged in 24 h; their reply comes back here.` : "Sent to the partner.";
+  });
+  act("choose", async req => {
+    const r = await chooseSeller(req.params.id, req.body.sid, { by: req.session?.adminUser || "web-admin", note: String(req.body.note || "").trim() });
+    return r.result === "assigned"
+      ? `✅ ${r.name} chosen and ASSIGNED on the Jobs Desk ${r.jobRef}${r.price !== null ? ` (payout ${money(r.price)})` : ""} - customer and partner told.`
+      : `✅ ${r.name} chosen${r.price !== null ? ` at ${money(r.price)}` : ""} and told their price was picked.${r.jobRef ? ` Saved on ${r.jobRef}: set the customer's price there; once paid, assign them (they're first in the list).` : " Now quote the customer (add your markup)."}`;
   });
   act("forward", async req => {
     const r = await forwardSellerReply(req.params.id, req.body.sid);

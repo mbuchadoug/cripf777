@@ -760,7 +760,7 @@ async function sellerStartPrice(ctx, reqId) {
   await say(ctx.from,
     `💵 *Your price for ${qRef(req)}*\n📝 ${cut(req.text, 400)}\n📍 ${[req.area, req.city].filter(Boolean).join(", ") || "-"}\n\n` +
     `Type *one item per line* - item x qty @ price:\n_Cement 50kg x 20 @ 9.50_\n_River sand 3m3 x 1 @ 45_\n_Delivery @ 20_\n_note: available today_\n\n` +
-    `We'll turn it into a neat quotation for you. You can also just type your price in words, or send a *photo* of your quotation.`);
+    `We'll turn it into a neat quotation for you. Or just type the amount (_60_), a note (_available Saturday, need photos first_), or send a *photo* of your quotation.`);
   return true;
 }
 async function onSellerReply(ctx, reqId, txt) {
@@ -771,6 +771,18 @@ async function onSellerReply(ctx, reqId, txt) {
   const sp = s.supplierId ? await SupplierProfile.findById(s.supplierId).lean().catch(() => null) : null;
   // "item x qty @ price" lines → a table the admin can reuse + a PDF for the seller
   const parsed = parseQuoteLines(txt);
+  // Riders / trucks / trades often just type an amount: "60", "$60 can do Saturday", "usd 45 - 2 days"
+  if (!parsed.lines.length) {
+    const bm = String(txt || "").trim().match(/^(?:(?:usd|us\$|\$)\s*)?(\d{1,6}(?:\.\d{1,2})?)\s*(?:usd|dollars?|\$)?(?:\s*(?:[,.;:\-–]|\s)\s*([\s\S]*))?$/i);
+    const _cur = /^\s*(?:usd|us\$|\$)/i.test(String(txt || "")) || /^\s*\d+(?:\.\d+)?\s*(?:usd|dollars?|\$)/i.test(String(txt || ""));
+    if (bm && Number(bm[1]) > 0 && (!bm[2] || (!/^\s*(x|@|kg|bags?|m\b|mm|ton|tonnes?|days?|hrs?|hours?|km|litres?)\b/i.test(bm[2]) && (_cur || !/\d/.test(bm[2]))))) {
+      const amt = Math.round(Number(bm[1]) * 100) / 100;
+      parsed.lines = [{ item: `Price for ${qRef(req)}`, qty: 1, unit: amt, total: amt }];
+      parsed.total = amt;
+      parsed.notes = [parsed.notes, String(bm[2] || "").trim()].filter(Boolean).join("\n");
+      parsed.errors = [];
+    }
+  }
   let replyPdf = "";
   if (parsed.lines.length) {
     try {
@@ -1280,8 +1292,68 @@ export async function messageSeller(reqId, supplierId, text) {
   const req = await getReq(reqId);
   const s = (req?.sellers || []).find(x => String(x.supplierId) === String(supplierId));
   if (!req || !s) throw new Error("Seller not on this request");
-  await ask(s.phone, `💬 *ZimQuote* (${qRef(req)}):\n\n${text}`, [{ id: `qd_schat_${req._id}`, title: "💬 Reply" }, { id: `qd_sp_${req._id}`, title: "💵 Send price" }]);
-  await logMsg(String(req._id), { from: "admin", to: "seller", phone: s.phone, name: s.name, text });
+  const via = await toPartner(s.phone, `💬 *ZimQuote* (${qRef(req)}):\n\n${text}`,
+    [{ id: `qd_schat_${req._id}`, title: "💬 Reply" }, { id: `qd_sp_${req._id}`, title: "💵 Send price" }], qRef(req), `${text} (reply to this message to answer)`);
+  await logMsg(String(req._id), { from: "admin", to: "seller", phone: s.phone, name: s.name, text: `${text}${via && via !== "buttons" && via !== "text" ? ` (via ${via})` : ""}` });
+  return via;
+}
+// Partner message that also works outside their 24h window (Jobs Desk notifier:
+// chat card inside the window, zq_ride_update template outside it).
+async function toPartner(phone, text, buttons = [], ref = "ZimQuote", line = "") {
+  try {
+    const AD = await import("./assuredDesk.js");
+    if (typeof AD.notifyAny === "function") return await AD.notifyAny(phone, { text, buttons: buttons.filter(Boolean).slice(0, 3), ref, line: cut(String(line || text).replace(/[*_]/g, "").replace(/\s+/g, " "), 900) });
+  } catch (e) { console.warn("[QDESK] partner notify:", e.message); }
+  await ask(phone, text, buttons);
+  return "buttons";
+}
+
+// ✅ ADMIN CHOOSES A PARTNER (truck, rider, seller, trade…) for a request.
+// • Jobs Desk booking that is PAID → assigned there (customer + partner told, payout = their price).
+// • Not paid yet → saved as the picked partner + payout on the booking; partner told "picked".
+// • Normal quote request → partner told "picked"; you quote the customer (your markup).
+export async function chooseSeller(reqId, supplierId, { by = "admin", note = "" } = {}) {
+  const req = await getReq(reqId);
+  const s = (req?.sellers || []).find(x => String(x.supplierId) === String(supplierId));
+  if (!req || !s) throw new Error("That partner isn't on this request");
+  const price = typeof s.replyTotal === "number" ? s.replyTotal : null;
+  await QuoteRequest.updateOne({ _id: req._id, "sellers.supplierId": s.supplierId },
+    { $set: { "sellers.$.status": "chosen", "sellers.$.chosenAt": new Date(), lastActivityAt: new Date() } });
+  let result = "picked", jobRef = "";
+  const o = req.origin || {};
+  if (o.kind === "aj" && isObjId(String(o.id || ""))) {
+    try {
+      const AD = await import("./assuredDesk.js");
+      const AssuredJob = (await import("../models/assuredJob.js")).default;
+      const j = await AssuredJob.findById(o.id).lean();
+      jobRef = j?.ref || "";
+      if (j && ["paid", "assigned"].includes(j.status)) {
+        await AD.assignPartner(String(j._id), { name: s.name, phone: s.phone, supplierId: s.partnerType === "truck" ? null : s.supplierId,
+          source: s.partnerType === "truck" ? "truck" : "platform", payout: price, by });
+        result = "assigned";
+      } else if (j) {
+        if (price !== null) await AD.setPayout(String(j._id), { payout: price, by }).catch(() => {});
+        await AssuredJob.updateOne({ _id: j._id }, {
+          $set: { pickedPartner: { name: s.name, phone: s.phone, supplierId: s.supplierId, partnerType: s.partnerType || "", price, at: new Date() } },
+          $push: { history: { at: new Date(), by, event: "note", note: `👷 Partner picked: ${s.name} ${displayPhone(s.phone)}${price !== null ? ` · ${money(price)}` : ""} (assign once paid)` } }
+        }, { strict: false });
+      }
+    } catch (e) { console.warn("[QDESK] choose → Jobs Desk:", e.message); }
+  } else if (o.kind === "bj" && isObjId(String(o.id || ""))) {
+    try {
+      const BikerJob = (await import("../models/bikerJob.js")).default;
+      await BikerJob.updateOne({ _id: o.id }, { $push: { history: { at: new Date(), by: "admin", event: "note", note: `👷 Partner picked: ${s.name} ${displayPhone(s.phone)}${price !== null ? ` · ${money(price)}` : ""}` } } });
+    } catch (_) {}
+  }
+  if (result !== "assigned") {      // assignPartner already sent the partner the full job
+    await toPartner(s.phone,
+      `👍 *Your price was picked* · ${qRef(req)}${price !== null ? ` · ${money(price)}` : ""}\n\n📝 ${cut(req.text, 300)}${note ? `\n\n🗒 ${cut(note, 300)}` : ""}\n\nZimQuote will confirm the job with you shortly - please keep the time free.`,
+      [{ id: `qd_schat_${req._id}`, title: "💬 Message ZimQuote" }], qRef(req),
+      `Your price${price !== null ? " " + money(price) : ""} for ${qRef(req)} was picked. ZimQuote will confirm the job with you shortly.`);
+  }
+  await logMsg(String(req._id), { from: "admin", to: "seller", phone: s.phone, name: s.name,
+    text: `✅ Chosen: ${s.name}${price !== null ? ` · ${money(price)}` : ""}${result === "assigned" ? ` - assigned on the Jobs Desk ${jobRef}` : jobRef ? ` - saved on ${jobRef} (assign once paid)` : ""}` });
+  return { result, name: s.name, price, jobRef };
 }
 export async function forwardSellerReply(reqId, supplierId) {
   const req = await getReq(reqId);

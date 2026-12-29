@@ -260,6 +260,10 @@ ${html || box('<div style="color:#6b7280">Nothing owed. 👍</div>')}`));
       const paid = j.payment?.status === "paid";
       const open = ["new", "priced", "paid", "assigned"].includes(j.status);
       const opts = ["paid", "assigned"].includes(j.status) ? await partnerOptions(j.kind, { limit: 12, vehicle: j.vehicle || "" }) : [];
+      // Partners asked for prices from the Quote Desk (📤 Ask partners) - trucks, riders, trades…
+      let pq = null;
+      try { pq = await (await import("../models/quoteRequest.js")).default.findOne({ "origin.kind": "aj", "origin.id": String(j._id) }).sort({ createdAt: -1 }).lean(); } catch (_) {}
+      const pick0 = j.pickedPartner?.phone ? j.pickedPartner : null;
       const post = (path, label, cls = "btn-blue", fields = "", confirm = "") =>
         `<form method="post" action="/zq-admin/jobs/${j._id}/${path}" style="display:inline-block;margin:0 6px 6px 0"${confirm ? ` onsubmit="return confirm('${esc(confirm)}')"` : ""}>${fields}<button class="btn ${cls} btn-sm">${label}</button></form>`;
 
@@ -278,6 +282,24 @@ ${j.problem ? `<div style="background:#fef3c7;padding:8px 10px;border-radius:8px
 ${j.cancelReason ? `<div style="color:#6b7280;margin-top:6px">Reason: ${esc(j.cancelReason)}</div>` : ""}`);
 
       let actions = "";
+      if (open) {
+        const ps = pq?.sellers || [];
+        const prow = x => {
+          const price = typeof x.replyTotal === "number" ? x.replyTotal : null;
+          const st = x.status === "chosen" ? "✅ chosen" : x.status === "replied" ? "💬 replied" : x.status === "declined" ? "❌ not available" : "⏳ asked";
+          return `<tr><td style="padding:6px"><b>${esc(x.name || "")}</b>${x.partnerType === "truck" ? " 🚚" : ""}<div style="color:#6b7280;font-size:12px">${esc(local(x.phone || ""))}</div></td>
+  <td style="padding:6px;font-size:13px">${st}</td>
+  <td style="padding:6px">${price !== null ? `<b>${money(price)}</b>` : ""}${x.replyText ? `<div style="font-size:12px;color:#374151;white-space:pre-wrap">${esc(String(x.replyText).slice(0, 200))}</div>` : ""}</td>
+  <td style="padding:6px;white-space:nowrap">${price !== null && ["new", "priced"].includes(j.status) ? `<button type="button" class="btn btn-gray btn-sm" title="Fill the customer price: their price + 20% (edit before sending)" onclick="var a=document.querySelector('input[name=amount]');if(a){a.value=(Math.ceil(${price}*1.2*2)/2).toFixed(2);a.focus();}">💲 Use +20%</button>` : ""}
+  ${x.status !== "chosen" && x.status !== "declined" && pq ? `<form method="post" action="/zq-admin/quote-desk/${pq._id}/choose" style="display:inline-block" onsubmit="return confirm('Choose ${esc(String(x.name || "").replace(/['"\\]/g, ""))}?${["paid", "assigned"].includes(j.status) ? " They are assigned now and the customer gets their contact." : " Saved as the pick - assign once paid."}')"><input type="hidden" name="sid" value="${esc(String(x.supplierId || ""))}"><input type="hidden" name="back" value="/zq-admin/jobs/${j._id}"><button class="btn btn-green btn-sm">✅ Choose</button></form>` : ""}</td></tr>`;
+        };
+        actions += box(`${h(`👷 Partner prices${ps.length ? ` · ${ps.filter(x => x.status === "replied" || x.status === "chosen").length}/${ps.length} replied` : ""}`)}
+${pick0 ? `<div style="background:#ecfdf5;padding:8px 10px;border-radius:8px;margin-bottom:8px;font-size:13px">⭐ Picked: <b>${esc(pick0.name || "")}</b> ${esc(local(pick0.phone))}${pick0.price != null ? ` · ${money(pick0.price)}` : ""}${["paid", "assigned"].includes(j.status) ? "" : " - assign them once the customer has paid."}</div>` : ""}
+${ps.length ? `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tbody>${ps.map(prow).join("")}</tbody></table></div>` : `<div style="font-size:13px;color:#6b7280;margin-bottom:8px">Send this job to trucks, riders, plumbers, electricians… of your choice. They reply with a price or a note - to you only. The customer isn't messaged and their number stays hidden.</div>`}
+<form method="post" action="/zq-admin/quick-quote/partners" style="display:inline-block;margin:8px 6px 0 0"><input type="hidden" name="from" value="aj:${j._id}"><input type="hidden" name="customerPhone" value="${esc(j.customerPhone)}">
+  <button class="btn btn-blue btn-sm">📤 ${ps.length ? "Ask more partners" : `Ask ${j.kind === "truck" ? "trucks" : j.kind === "delivery" || j.kind === "family" ? "riders" : "trades"} for prices`}</button></form>
+${pq ? `<a class="btn btn-gray btn-sm" style="margin-top:8px" href="/zq-admin/quote-desk/${pq._id}">Open on the Quote Desk (message, forward, more)</a>` : ""}`);
+      }
       if (["new", "priced"].includes(j.status)) {
         actions += box(`${h(j.status === "new" ? "💲 Set the price" : "💲 Change the price")}
 <form method="post" action="/zq-admin/jobs/${j._id}/price" style="display:grid;grid-template-columns:140px 1fr auto;gap:8px;align-items:end">
@@ -294,11 +316,11 @@ ${j.cancelReason ? `<div style="color:#6b7280;margin-top:6px">Reason: ${esc(j.ca
         actions += box(`${h(j.status === "paid" ? "👷 Assign a partner" : "👷 Reassign")}
 <form method="post" action="/zq-admin/jobs/${j._id}/assign">
   ${lbl("Pick a partner")}
-  <select name="pick" style="${inp}"><option value="">- type a new partner below -</option>${opts.map(o => `<option value="${o.supplierId ? "sid:" + o.supplierId : "ph:" + o.phone}">${esc(o.name)} · ${esc(local(o.phone))} · ${o.supplierId ? "ZimQuote " + esc(k.who) : "partner"}${o.jobs ? ` · ${o.jobs} jobs` : ""}</option>`).join("")}</select>
+  <select name="pick" style="${inp}"><option value="">- type a new partner below -</option>${pick0 ? `<option value="picked" selected>⭐ Picked: ${esc(pick0.name || "")} · ${esc(local(pick0.phone))}${pick0.price != null ? " · " + money(pick0.price) : ""}</option>` : ""}${opts.map(o => `<option value="${o.supplierId ? "sid:" + o.supplierId : "ph:" + o.phone}">${esc(o.name)} · ${esc(local(o.phone))} · ${o.supplierId ? "ZimQuote " + esc(k.who) : "partner"}${o.jobs ? ` · ${o.jobs} jobs` : ""}</option>`).join("")}</select>
   <div style="display:grid;grid-template-columns:1fr 1fr 120px;gap:8px">
     <div>${lbl("…or name")}<input name="name" style="${inp}"></div>
     <div>${lbl("number")}<input name="phone" placeholder="0772123456" style="${inp}"></div>
-    <div>${lbl("Their pay (USD)")}<input name="payout" type="number" step="0.01" min="0" placeholder="${j.price ? (Math.round(j.price * 0.75 * 2) / 2).toFixed(2) : ""}" style="${inp}"></div>
+    <div>${lbl("Their pay (USD)")}<input name="payout" type="number" step="0.01" min="0"${pick0?.price != null ? ` value="${pick0.price}"` : ""} placeholder="${j.price ? (Math.round(j.price * 0.75 * 2) / 2).toFixed(2) : ""}" style="${inp}"></div>
   </div>
   <div style="margin-top:10px"><button class="btn btn-green">Assign &amp; tell customer + partner</button></div>
 </form>${j.kind === "truck" ? `<div style="font-size:12px;color:#6b7280;margin-top:8px">🚚 The list shows approved + paid trucks (same size first). Any other driver: type the name and number. <a href="/zq-admin/trucks">All trucks →</a></div>` : ""}`);
@@ -400,6 +422,11 @@ ${j.cancelReason ? `<div style="color:#6b7280;margin-top:6px">Reason: ${esc(j.ca
     } else if (pick.startsWith("sid:") && isId(pick.slice(4))) {
       partner = await partnerById(pick.slice(4));
       if (!partner) throw new Error("Partner not found");
+    } else if (pick === "picked") {
+      const jj = await AssuredJob.findById(id).lean();
+      const pp = jj?.pickedPartner;
+      if (!pp?.phone) throw new Error("No picked partner on this job");
+      partner = { name: pp.name || "", phone: pp.phone, supplierId: pp.partnerType === "truck" ? null : (pp.supplierId ? String(pp.supplierId) : null), source: pp.partnerType === "truck" ? "truck" : (pp.supplierId ? "platform" : "outside") };
     } else if (pick.startsWith("ph:")) {
       const ph = intl(pick.slice(3));
       const prev = await AssuredJob.findOne({ "partner.phone": ph }).sort({ assignedAt: -1 }).lean();
