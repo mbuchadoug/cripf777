@@ -17618,7 +17618,8 @@ router.post("/school-activity/send", requireSupplierAdmin, async (req, res) => {
           const _shown = visitor ? _pvMaskPhone(visitor) : "A parent";
           if (visitor) masked++;
           if (viewsToAdd > 0) SP.findByIdAndUpdate(id, { $inc: { monthlyViews: viewsToAdd } }).catch(() => {});
-          await SN.notifyAllSchoolProfileView(school, _shown);
+          // Admins get the REAL number + how each school number received it
+          await SN.notifyAllSchoolProfileView(school, _shown, { realParent: visitor || "", event: "School profile viewed (sent from admin web)" });
           sent++;
           await new Promise(r2 => setTimeout(r2, 1200));
           continue;
@@ -17666,7 +17667,8 @@ router.post("/school-activity/send", requireSupplierAdmin, async (req, res) => {
         // parentPhone variable = what the school sees (full or masked). When no
         // visitor number was given, pass a neutral label.
         const parentVar = contactDisplay || "A parent";
-        await SN.notifyAllSchoolEnquiry(school, parentVar, body);
+        await SN.notifyAllSchoolEnquiry(school, parentVar, body, { realParent: visitor || "",
+          event: kind === "enquiry" ? "💬 Enquiry (sent from admin web)" : "👁 Profile view (sent from admin web)" });
         if (kind === "enquiry") SP.findByIdAndUpdate(id, { $inc: { inquiries: 1 } }).catch(() => {});
 
         sent++;

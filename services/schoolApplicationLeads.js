@@ -23,8 +23,11 @@
 //   otherwise ("auto")             → open when active & not expired
 //   A single lead can be sent open with forceOpen (admin "free sample").
 //
-// Only TRIAL schools get the masked enquiry / profile-view behaviour - paid and
-// inactive schools keep their existing alerts exactly as before.
+// TRIAL and UNPAID (inactive / expired) schools get the masked enquiry /
+// profile-view / application behaviour with 🔓 Activate buttons; paid schools
+// keep their full alerts. ZQ_SCHOOL_MASK_INACTIVE=0 → trial schools only.
+// Every school alert also sends the admins a delivery report (real number +
+// how each school number received it) - see reportSchoolDelivery().
 //
 // Never throws into the chatbot - every public entry point catches its errors.
 // ═════════════════════════════════════════════════════════════════════════════
@@ -190,9 +193,14 @@ async function _paidAfter(school, since) {
   try {
     const SSP = await _SSP();
     const t = since ? new Date(since) : new Date(0);
+    // Match the payment to THIS school. A phone match only counts for old records
+    // that have no schoolId: several schools can share one number (an admin line,
+    // a group of schools), and a payment for one of them used to end the trial of
+    // every other school on that number (their parent numbers then showed in full).
     return !!(await SSP.exists({
       $and: [
-        { $or: [{ schoolId: school._id }, { phone: { $in: _variants(school.phone) } }] },
+        { $or: [{ schoolId: school._id },
+                { schoolId: null, phone: { $in: _variants(school.phone) } }] },
         { status: "paid" },
         { amount: { $gte: MIN_PAID } },
         { $or: [{ paidAt: { $gt: t } }, { paidAt: null, updatedAt: { $gt: t } }] }
@@ -226,8 +234,17 @@ export async function schoolAppAccess(school) {
     if (school.active && await _paidAfter(school, since)) {
       try {
         const School = await _School();
-        await School.updateOne({ _id: school._id },
+        const r = await School.updateOne({ _id: school._id },
           { $set: { applicationsAccess: "auto", trialActive: false, trialEndedAt: new Date() } });
+        if (r?.modifiedCount) {
+          clearLockCache();
+          _activity({
+            type: "view", kind: "school_trial_end", phone: school.phone,
+            title: `🧪 Trial ended for ${school.schoolName} - a payment was recorded`,
+            detail: "parent numbers, enquiries and applications now open in full",
+            subject: `trialpaid:${school._id}`, link: `/zq-admin/schools/${school._id}`, skipWhatsApp: true
+          });
+        }
       } catch (_) {}
       return out(true, "paid");
     }
@@ -242,12 +259,33 @@ export async function schoolAppAccess(school) {
   return out(true, "active");
 }
 
-/** True when parent numbers / enquiries must be masked for this school (trial only). */
-export async function isContactsLocked(school) {
-  if (!isTrialSchool(school)) return false;
-  const acc = await schoolAppAccess(school);
-  return !acc.unlocked && acc.reason === "trial";
+// Inactive / expired (unpaid) schools are masked too - same buttons, same $100
+// activation. Set ZQ_SCHOOL_MASK_INACTIVE=0 in .env to go back to trial-only.
+export function maskInactiveOn() {
+  return !/^(0|false|off|no)$/i.test(String(process.env.ZQ_SCHOOL_MASK_INACTIVE ?? "1").trim());
 }
+
+/**
+ * Why this school's alerts are masked: "trial" | "inactive" | "expired",
+ * or "" when it sees everything (paid / active / admin unlocked).
+ */
+export async function lockReason(school) {
+  if (!school || school.applicationsAccess === "unlocked") return "";
+  const acc = await schoolAppAccess(school);
+  if (acc.unlocked) return "";
+  if (acc.reason === "trial") return "trial";
+  if (!maskInactiveOn()) return "";
+  return acc.reason === "expired" ? "expired" : "inactive";
+}
+
+/** True when parent numbers / enquiries must be masked for this school (trial, inactive, expired). */
+export async function isContactsLocked(school) {
+  try { return !!(await lockReason(school)); } catch (_) { return false; }
+}
+
+export const LOCK_LABEL = {
+  trial: "TRIAL", inactive: "NOT ACTIVATED (unpaid)", expired: "SUBSCRIPTION EXPIRED"
+};
 
 /** Default for the admin form: should a new application to this school be locked? */
 export async function suggestLock(school) {
@@ -294,6 +332,51 @@ export async function startSchoolTrial(schoolId, { days = 0, activate = true } =
     subject: `trial:${school._id}:${now.getTime()}`, link: `/zq-admin/schools/${school._id}`, skipWhatsApp: true
   });
   return { ...school, ...set };
+}
+
+// ── Repair: trials that a DIFFERENT school's payment ended ───────────────────
+// Before 31 Dec 2026 a payment was matched to a school by phone number too, so
+// when several schools shared one number (e.g. an admin line) one payment ended
+// the trial of all of them - their parents' numbers then showed in full.
+// Signature: trial switched off by the "paid" rule (trialPrevActive still set,
+// access "auto"), no payment of its own since the trial started, and a paid
+// payment of another school on the same number after that date.
+export async function trialsEndedByOtherPayments(limit = 300) {
+  const School = await _School();
+  const SSP = await _SSP();
+  const cands = await School.find({
+    trialActive: { $ne: true }, applicationsAccess: "auto",
+    trialStartedAt: { $ne: null }, trialPrevActive: { $in: [true, false] }
+  }).limit(limit).lean();
+  const out = [];
+  for (const s of cands) {
+    try {
+      if (await _paidAfter(s, s.trialStartedAt)) continue;
+      const t = new Date(s.trialStartedAt);
+      const payment = await SSP.findOne({
+        schoolId: { $ne: s._id }, phone: { $in: _variants(s.phone) }, status: "paid", amount: { $gte: MIN_PAID },
+        $or: [{ paidAt: { $gt: t } }, { paidAt: null, updatedAt: { $gt: t } }]
+      }).lean();
+      if (payment) out.push({ school: s, payment });
+    } catch (_) {}
+  }
+  return out;
+}
+
+/** Put such a school back on its trial (same end date; listing unchanged). */
+export async function restoreTrial(schoolId) {
+  const School = await _School();
+  const school = await School.findById(schoolId).lean();
+  if (!school) throw new Error("School not found.");
+  await School.updateOne({ _id: school._id }, { $set: { trialActive: true, applicationsAccess: "locked", trialEndedAt: null } });
+  clearLockCache();
+  _activity({
+    type: "view", kind: "school_trial", phone: school.phone,
+    title: `🧪 Trial restored for ${school.schoolName}`,
+    detail: "it had been ended by another school's payment on the same number - parent numbers masked again",
+    subject: `trialrestore:${school._id}:${Date.now()}`, link: `/zq-admin/schools/${school._id}`, skipWhatsApp: true
+  });
+  return true;
 }
 
 /** Extend a running trial (listing stays live longer). */
@@ -559,6 +642,87 @@ const _cardButtons = (lead, school = null) => [
     : { id: _isEnq(lead) ? "sapp_list_enq" : "sapp_list", title: _isEnq(lead) ? "📋 All Enquiries" : "📋 All Applications" }
 ];
 
+// ═════════════════════════════════════════════════════════════════════════════
+// ADMIN DELIVERY REPORT - "how did the school receive this?"
+// One admin alert per event: the REAL parent number (admins always see it), the
+// school's status (trial / unpaid / paid), and for every school number what it
+// got (which template or buttons, masked or full, delivered or failed).
+// Goes through services/adminActivity.js, so it reaches the admins outside the
+// 24h window with the approved admin template, and is in the live feed.
+// ZQ_SCHOOL_DELIVERY_REPORT=0 turns the extra enquiry / application reports off
+// (profile views keep their one admin alert either way).
+// ═════════════════════════════════════════════════════════════════════════════
+export function reportDeliveryOn() {
+  return !/^(0|false|off|no)$/i.test(String(process.env.ZQ_SCHOOL_DELIVERY_REPORT ?? "1").trim());
+}
+const _CH_LABEL = {
+  card: "buttons card (in 24h window)",
+  template: "template with View button",
+  enquiry_template: "school_new_enquiry template (no button - card follows on their next message)",
+  lead_template: "school_new_lead template (no button - card follows on their next message)",
+  text: "plain text (only lands inside 24h)"
+};
+function _channelLabel(ch = "") {
+  const c = String(ch || "");
+  if (_CH_LABEL[c]) return _CH_LABEL[c];
+  if (c === "zq_enquiry_alert") return "zq_enquiry_alert template (View Enquiry button)";
+  if (c === "zq_view_alert") return "zq_view_alert template (See Visitor button)";
+  return c || "-";
+}
+export { _channelLabel as deliveryChannelLabel };
+
+/**
+ * @param {object} r
+ * @param {object} r.school
+ * @param {string} r.event        "👁 Profile view", "💬 Enquiry ENQ-1A2B3" …
+ * @param {string} [r.label]      school / branch label
+ * @param {string} [r.parent]     REAL parent number (shown to admins)
+ * @param {string} [r.parentName]
+ * @param {string} [r.parentShown] what the school saw
+ * @param {string|null} [r.reason] lock reason ("trial"/"inactive"/"expired"/"") - null = work it out
+ * @param {Array}  r.results      [{ phone, ok, channel, error }]
+ */
+export async function reportSchoolDelivery({ school, event = "Alert", label = "", parent = "", parentName = "",
+    parentShown = "", reason = null, results = [], extra = "", link = "", subject = "", type = "view", kind = "" } = {}) {
+  try {
+    if (!school) return null;
+    const why = reason === null ? await lockReason(school) : String(reason || "");
+    const pNo = normZw(phoneIn(parent) || parent);
+    const pOk = pNo.length >= 11;
+    const parentLine = pOk ? displayZw(pNo) + (parentName ? ` (${parentName})` : "")
+                     : (String(parent || parentName || "").trim() || "no number given");
+    const status = why
+      ? `🔒 ${LOCK_LABEL[why] || why.toUpperCase()} · school saw ${parentShown || "a masked number"} + 🔓 Activate $${UNLOCK_PRICE}`
+      : `✅ PAID/ACTIVE · school saw the full number`;
+    const lines = [];
+    for (const r of results || []) {
+      if (!r || !r.phone) continue;
+      if (r.channel === "email") { lines.push(`📧 ${r.phone}: email ✅`); continue; }
+      const adm = await _isAdmin(r.phone);
+      lines.push(`${displayZw(r.phone)}${adm ? " (admin no.)" : ""}: ${r.ok ? "✅ " + (r.channel || "sent") : "❌ " + String(r.error || "failed").slice(0, 90)}`);
+    }
+    const place = [school.suburb, school.city].filter(Boolean).join(", ");
+    // Most useful first: outside the admin's 24h window the template shows ~300 characters
+    const detail = [
+      status,
+      lines.length ? `School got → ${lines.join(" | ")}` : "School got → no school numbers to alert",
+      pOk ? (parentName ? `Parent: ${parentName}` : "") : `Parent: ${parentLine}`,
+      extra, place
+    ].filter(Boolean).join(" · ");
+    const { adminActivity } = await import("./adminActivity.js");
+    return await adminActivity({
+      type, kind: kind || (type === "view" ? "school_view" : "school_delivery"),
+      phone: pOk ? pNo : normZw(school.phone),
+      title: `${event}: ${label || school.schoolName}`,
+      detail, subject: subject || `${school._id}|${event}`,
+      link: link || `/zq-admin/schools/${school._id}`
+    });
+  } catch (e) {
+    console.warn("[SCHOOL DELIVERY REPORT]", e.message);
+    return null;
+  }
+}
+
 /** Alert ONE school number about a lead. Returns { ok, channel, error, pending }. */
 async function _notifyLeadToPhone(lead, school, phone) {
   const label = schoolLabel(school, lead);
@@ -663,6 +827,22 @@ export async function notifySchoolOfApplication(leadId) {
   } catch (e) { console.warn("[SCHOOL LEAD] email:", e.message); }
 
   await _recordNotify(lead._id, results.filter(r => r.channel !== "email" || r.ok));
+  // Admin: how this school received it (masked or full, which template / buttons, per number)
+  if (reportDeliveryOn()) {
+    reportSchoolDelivery({
+      school, type: "quote",
+      event: _isEnq(lead) ? `💬 Enquiry ${lead.ref}` : `📝 Application ${lead.ref}`,
+      label: schoolLabel(school, lead),
+      parent: lead.parentPhone || "", parentName: lead.parentName || "",
+      parentShown: _alertNo(lead) || "A parent",
+      reason: lead.lockedAtSend === true ? ((await lockReason(school)) || "trial") : "",
+      results: results.map(r => ({ ...r, channel: r.channel === "email" ? "email"
+        : r.channel === "template" ? `${_isEnq(lead) ? ENQ_TEMPLATE : APP_TEMPLATE} template (${_isEnq(lead) ? "View Enquiry" : "View Application"} button)`
+        : _channelLabel(r.channel) })),
+      extra: _isEnq(lead) ? `Message: ${_msgOpen(lead) || lead.lockedAtSend === false ? _cut(lead.message, 120) : "hidden until activated"}` : `${_gradeLine(lead)}`,
+      link: `/zq-admin/school-applications/${lead._id}`, subject: `sappdeliv:${lead._id}:${Date.now()}`
+    }).catch(() => {});
+  }
   return {
     sent: results.filter(r => r.ok && r.channel !== "email").map(r => ({ phone: r.phone, channel: r.channel })),
     failed: results.filter(r => !r.ok).map(r => ({ phone: r.phone, error: r.error })),
@@ -701,7 +881,7 @@ function _once(key, fn) {
  * through services/schoolNotifications.js (called per school number). Creates
  * (once) an enquiry lead and alerts THIS number with the View Enquiry card.
  */
-export async function routeLockedEnquiry({ school, schoolPhone, schoolLabelText = "", parentRaw = "", message = "", enquiryType = "message", grade = "" }) {
+export async function routeLockedEnquiry({ school, schoolPhone, schoolLabelText = "", parentRaw = "", message = "", enquiryType = "message", grade = "", adminNote = true }) {
   try {
     const SOA = await _SOA();
     const parentPhone = phoneIn(parentRaw);
@@ -722,13 +902,15 @@ export async function routeLockedEnquiry({ school, schoolPhone, schoolLabelText 
     });
     const res = await _notifyLeadToPhone(lead, school, normZw(schoolPhone));
     await _recordNotify(lead._id, [{ phone: normZw(schoolPhone), ...res }]);
-    _activity({
+    if (adminNote) _activity({
       type: "quote", kind: "school_trial_enquiry", phone: parentPhone || "",
       title: `💬 Enquiry for trial school ${school.schoolName}`,
       detail: `${lead.ref} · ${_aboutLine(lead)} · held behind the $${UNLOCK_PRICE} activation`,
       subject: `sapp:${lead._id}`, link: `/zq-admin/school-applications/${lead._id}`
     });
-    return true;
+    // Truthy either way (the lead is stored); the details feed the admin delivery report
+    return { ok: !!res.ok, channel: res.ok ? _channelLabel(res.channel) : "", error: res.error || "",
+             ref: lead.ref, leadId: String(lead._id), shown: _alertNo(lead) || "A parent" };
   } catch (e) {
     console.warn("[SCHOOL LEAD] routeLockedEnquiry:", e.message);
     return false;
@@ -1440,29 +1622,33 @@ Send it like *0771234567*, or tap *Use This Number*.`);
  * (caller then sends the normal masked alert and an Activate card follows on
  * the school's next message).
  */
-export async function sendTrialViewAlert({ school, phone, parentShown = "A parent", label = "", ts = "" }) {
+export async function sendTrialViewAlert({ school, phone, parentShown = "A parent", label = "", ts = "", via = "", headline = "" }) {
   const to = normZw(phone);
   const name = label || school.schoolName;
+  const how = via || "ZimQuote school search";
   if (await _inWindow(to)) {
     try {
       await sendButtons(to, {
-        text: `👀 *A parent viewed your school profile*\n\n🏫 ${name}\n📞 ${parentShown}\n⏰ ${ts || fmtWhen(new Date())}\n\n` +
+        text: `👀 *${headline || "A parent viewed your school profile"}*\n\n🏫 ${name}\n📞 ${parentShown}\n📍 Via: ${how}\n⏰ ${ts || fmtWhen(new Date())}\n\n` +
               `Activate your school plan to see their full number and contact them.`,
         buttons: [{ id: `sapp_pkg_${school._id}`, title: "🔓 Activate & View" }, { id: "school_contacts", title: "👀 Who Viewed Me" }]
       });
-      return true;
+      return { ok: true, channel: "buttons (in 24h window)" };
     } catch (_) {}
   }
   // Outside the window: approved zq_view_alert - See Visitor opens the 🔓 Activate card (like View Application)
   try {
     const LA = await import("./zqLeadAlerts.js");
-    const r = await LA.sendLockedViewAlert(to, { label: name, visitor: parentShown, via: "ZimQuote school search",
+    const r = await LA.sendLockedViewAlert(to, { label: name, visitor: parentShown, via: how,
       ts: ts || fmtWhen(new Date()), activate: `sapp_pkg_${school._id}`, later: "main_menu_back" });
-    if (r.ok) return true;
+    if (r.ok) return { ok: true, channel: `${r.name || "zq_view_alert"} template (See Visitor button)` };
     if (r.error) console.warn(`[SCHOOL VIEW] button templates: ${r.error}`);
   } catch (e) { console.warn(`[SCHOOL VIEW] button templates: ${_errText(e)}`); }
   if (VIEW_TEMPLATE) {
-    try { await _sendTemplate(to, VIEW_TEMPLATE, [name, parentShown, ts || fmtWhen(new Date())], [`sapp_pkg_${school._id}`]); return true; }
+    try {
+      await _sendTemplate(to, VIEW_TEMPLATE, [name, parentShown, ts || fmtWhen(new Date())], [`sapp_pkg_${school._id}`]);
+      return { ok: true, channel: `${VIEW_TEMPLATE} template (Activate button)` };
+    }
     catch (e) { console.warn(`[SCHOOL VIEW] ${VIEW_TEMPLATE}: ${_errText(e)}`); }
   }
   noteActivateNudge(to, school._id).catch(() => {});
@@ -1507,9 +1693,11 @@ async function _deliverNudge(from) {
 }
 
 /** First locked (trial) school this number belongs to, or null. */
-async function _lockedSchoolFor(from) {
+async function _lockedSchoolFor(from, { trialOnly = false } = {}) {
   const mine = await _schoolsForPhone(from);
-  for (const s of mine) if (await isContactsLocked(s)) return s;
+  for (const s of mine) {
+    if (trialOnly ? (await lockReason(s)) === "trial" : await isContactsLocked(s)) return s;
+  }
   return null;
 }
 
@@ -1529,7 +1717,10 @@ export async function handleSchoolAppMessage({ from, action, renderLegacy = null
     // Any "activate / renew / plan" tap from a TRIAL school → the same simple
     // package → EcoCash flow (works for the main number and staff numbers)
     if (a === "school_pay_plan" || a.startsWith("school_plan_") || a === "school_activate" || a === "activate") {
-      const ls = await _lockedSchoolFor(from);
+      // Trial schools only: unpaid (inactive) schools keep their existing
+      // Activate Listing flow from the school menu (the 🔓 buttons on alerts still
+      // take them to the $100 EcoCash card).
+      const ls = await _lockedSchoolFor(from, { trialOnly: true });
       if (ls) return await _showPackage(from, ls, "");
       if (a === "activate") return false;
       return false;

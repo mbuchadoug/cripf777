@@ -255,16 +255,37 @@ export async function notifySchoolApplyLinkOpened({ school, visitorPhone, source
       flyer: "flyer QR", social: "social media"
     };
     const sourceLabel = sourceLabels[source] || "link";
-    // Trial school: masked visitor number (services/schoolApplicationLeads.js)
+    // Locked school (trial / unpaid): masked visitor number + 🔓 Activate - a
+    // buttons card in the 24h window, the approved zq_view_alert template outside
+    // it (services/schoolApplicationLeads.js). Admins get the real number.
     let _shownVisitor = visitorPhone ? _displayPhone(visitorPhone) : "";
+    let L = null, _locked = false;
     try {
-      const L = await import("./schoolApplicationLeads.js");
-      if (visitorPhone && await L.isContactsLocked(school)) _shownVisitor = L.maskPhone(visitorPhone) + " (activate to see)";
+      L = await import("./schoolApplicationLeads.js");
+      _locked = await L.isContactsLocked(school);
+      if (visitorPhone && _locked) _shownVisitor = L.maskPhone(visitorPhone) + " (activate to see)";
     } catch (_) {}
     const timeStr = new Date().toLocaleString("en-GB", {
       day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
       timeZone: "Africa/Harare"
     });
+    const _report = (r) => {
+      if (L?.reportSchoolDelivery) L.reportSchoolDelivery({
+        school, type: "view", kind: "school_apply_open", event: "📝 Application form opened",
+        parent: visitorPhone || "", parentShown: visitorPhone ? (_locked ? L.maskPhone(visitorPhone) : _displayPhone(visitorPhone)) : "",
+        reason: null, results: [{ phone: notifyNum, ...r }], extra: `Via: ${sourceLabel}`,
+        subject: `${school._id}|apply|${visitorPhone || ""}`
+      }).catch(() => {});
+    };
+    if (_locked && L?.sendTrialViewAlert) {
+      const r = await L.sendTrialViewAlert({ school, phone: notifyNum, parentShown: visitorPhone ? L.maskPhone(visitorPhone) : "A parent",
+        label: school.schoolName, ts: timeStr, via: `Opened your application form (${sourceLabel})`, headline: "Someone opened your application form" });
+      if (r) {
+        _report(r === true ? { ok: true, channel: "Activate buttons" } : r);
+        console.log(`[SCHOOL APPLY NOTIFY] locked → ${notifyNum} (${school.schoolName})`);
+        return;
+      }
+    }
     await sendButtons(notifyNum, {
       text:
         `📝 *Someone opened your Application Form!*\n\n` +
@@ -275,6 +296,7 @@ export async function notifySchoolApplyLinkOpened({ school, visitorPhone, source
         `\n_They may be interested in enrolling. Follow up if no application arrives._`,
       buttons: [{ id: "school_my_profile", title: "🏫 My School" }]
     });
+    _report({ ok: true, channel: "buttons card (arrives only inside 24h)" });
     console.log(`[SCHOOL APPLY NOTIFY] → ${notifyNum} (${school.schoolName}, visitor: ${visitorPhone})`);
   } catch (err) {
     console.warn("[SCHOOL APPLY NOTIFY]", err.message);

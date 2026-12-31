@@ -1287,6 +1287,9 @@ router.get("/schools/:id", requireSupplierAdmin, async (req, res) => {
             <a href="/zq-admin/school-applications/new?school=${school._id}" class="btn btn-green">
               ➕ Add Application
             </a>
+            <a href="/zq-admin/schools/${school._id}/alert-check" class="btn btn-orange">
+              🔔 Alert Check
+            </a>
           </div>
 
           <!-- ── Application Form Info ────────────────────────────────────── -->
@@ -1596,6 +1599,193 @@ router.get("/schools/:id", requireSupplierAdmin, async (req, res) => {
 // EDIT SCHOOL (GET form)
 // GET /zq-admin/schools/:id/edit
 // ─────────────────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// 🔔 ALERT CHECK - GET /zq-admin/schools/:id/alert-check
+// Shows exactly how this school's WhatsApp alerts go out right now: masked or
+// full (trial / unpaid / paid and WHY), every number that gets them (admin
+// number? inside the 24h window?), template approval, payments that count, and
+// a "Send test alert" button that runs the real alert path.
+// ─────────────────────────────────────────────────────────────────────────────
+router.get("/schools/:id/alert-check", requireSupplierAdmin, async (req, res) => {
+  try {
+    const school = await SchoolProfile.findById(req.params.id).lean();
+    if (!school) return res.redirect("/zq-admin/schools");
+    const L = await import("../services/schoolApplicationLeads.js");
+    const fmt = d => d ? new Date(d).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Harare" }) : "-";
+    const acc = await L.schoolAppAccess(school);
+    const reason = typeof L.lockReason === "function" ? await L.lockReason(school) : ((await L.isContactsLocked(school)) ? "trial" : "");
+    const maskOn = typeof L.maskInactiveOn === "function" ? L.maskInactiveOn() : false;
+
+    // Numbers that receive alerts (head office + every branch)
+    const nums = new Map();
+    for (const p of L.schoolNotifyPhones(school)) nums.set(p, "School");
+    for (const b of (school.branches || [])) {
+      for (const p of L.schoolNotifyPhones(school, b.id)) if (!nums.has(p)) nums.set(p, `Branch: ${b.name || b.id}`);
+    }
+    let PhoneContact = null;
+    try { PhoneContact = (await import("../models/phoneContact.js")).default; } catch (_) {}
+    let adminCheck = () => false;
+    try { const A = await import("../services/adminActivity.js"); adminCheck = p => A.isAdminAlertPhone(p); } catch (_) {}
+    const rows = [];
+    for (const [p, where] of nums) {
+      let last = null;
+      try { last = PhoneContact ? (await PhoneContact.findOne({ phone: p }, { updatedAt: 1 }).lean())?.updatedAt : null; } catch (_) {}
+      const inWin = !!last && Date.now() - new Date(last).getTime() < 23 * 3600 * 1000;
+      const v = [p, "+" + p, p.startsWith("263") ? "0" + p.slice(3) : p];
+      const shared = await SchoolProfile.find({ _id: { $ne: school._id }, $or: [{ phone: { $in: v } }, { notificationContacts: { $in: v } }] }, { schoolName: 1 }).limit(6).lean();
+      rows.push(`<tr><td><strong>${esc(L.displayZw(p))}</strong>${adminCheck(p) ? ' <span style="background:#ede9fe;color:#5b21b6;padding:1px 6px;border-radius:6px;font-size:11px">ADMIN NUMBER</span>' : ""}</td>
+        <td>${esc(where)}</td>
+        <td>${inWin ? "🟢 inside 24h - gets the buttons card" : "⚪ outside 24h - gets the template"}<br><span style="color:var(--muted,#64748b);font-size:11.5px">last message ${esc(fmt(last))}</span></td>
+        <td>${shared.length ? "⚠️ also on: " + shared.map(s => `<a href="/zq-admin/schools/${s._id}/alert-check">${esc(s.schoolName)}</a>`).join(", ") : "-"}</td></tr>`);
+    }
+
+    // Templates used outside the 24h window
+    let tpl = "";
+    try {
+      const LA = await import("../services/zqLeadAlerts.js");
+      const st = await LA.templateStatuses();
+      const names = ["zq_view_alert", "zq_enquiry_alert", "school_new_application", "school_profile_view", "school_new_enquiry", "school_new_lead"];
+      const map = st?.map || {};
+      tpl = (st?.error ? `<div style="color:#991b1b;font-size:12.5px">Meta status check: ${esc(st.error)}</div>` : "") + names.map(n => {
+        const s = map[n];
+        const status = s?.status || (st?.map ? "not found" : "unknown");
+        const ok = /approved/i.test(status);
+        return `<span style="display:inline-block;margin:3px 6px 3px 0;padding:3px 9px;border-radius:12px;font-size:12px;background:${ok ? "#dcfce7" : "#fee2e2"};color:${ok ? "#166534" : "#991b1b"}">${esc(n)}: ${esc(status)}${s?.category ? " · " + esc(String(s.category).toLowerCase()) : ""}</span>`;
+      }).join("");
+    } catch (e) { tpl = `<span style="color:#991b1b">Could not read template status: ${esc(e.message)}</span>`; }
+
+    // Payments that count (this school only) + payments that only share the number
+    const SSPm = SchoolSubscriptionPayment;
+    const v0 = school.phone ? [school.phone, "+" + school.phone, String(school.phone).startsWith("263") ? "0" + String(school.phone).slice(3) : school.phone] : [];
+    const pays = await SSPm.find({ $or: [{ schoolId: school._id }, ...(v0.length ? [{ phone: { $in: v0 } }] : [])] }).sort({ createdAt: -1 }).limit(15).lean();
+    const payRows = pays.map(p => {
+      const mine = String(p.schoolId || "") === String(school._id) || !p.schoolId;
+      return `<tr><td>${esc(p.reference || "-")}</td><td>$${Number(p.amount || 0).toFixed(2)}</td><td>${esc(p.status || "-")}</td><td>${esc(fmt(p.paidAt || p.createdAt))}</td>
+        <td>${mine ? "this school" : "⚠️ another school on the same number - no longer ends this trial"}</td></tr>`;
+    }).join("") || `<tr><td colspan="5" style="color:#64748b">No payments.</td></tr>`;
+
+    const lockBox = reason
+      ? `<div style="background:#fef3c7;border:1px solid #fde68a;border-radius:10px;padding:14px 16px"><div style="font-size:16px;font-weight:700">🔒 MASKED - ${esc((L.LOCK_LABEL || {})[reason] || reason)}</div>
+         <div style="margin-top:6px;font-size:13.5px">Parent numbers show as <strong>${esc(L.maskPhone("263789901058"))}</strong>; every view, enquiry and application carries a <strong>🔓 Activate &amp; View</strong> button that opens the $${L.UNLOCK_PRICE}/year EcoCash card. Admin alerts always show the full number.</div></div>`
+      : `<div style="background:#dcfce7;border:1px solid #bbf7d0;border-radius:10px;padding:14px 16px"><div style="font-size:16px;font-weight:700">✅ FULL NUMBERS - ${esc(acc.label || acc.reason)}</div>
+         <div style="margin-top:6px;font-size:13.5px">This school sees parents' full numbers.${!school.active && !maskOn ? " (Masking for unpaid schools is OFF: ZQ_SCHOOL_MASK_INACTIVE=0.)" : ""}</div></div>`;
+
+    // Trial ended by ANOTHER school's payment on the same number (old matching rule)?
+    let cutShort = null;
+    try {
+      if (typeof L.trialsEndedByOtherPayments === "function" && !school.trialActive && school.trialStartedAt) {
+        cutShort = (await L.trialsEndedByOtherPayments(1000)).find(x => String(x.school._id) === String(school._id)) || null;
+      }
+    } catch (_) {}
+    const cutBox = cutShort ? `<div style="background:#fee2e2;border:1px solid #fecaca;border-radius:10px;padding:14px 16px;margin-top:12px">
+        <strong>⚠️ This school's trial was ended by a payment of another school on the same number</strong> (${esc(cutShort.payment.reference || "")}, $${Number(cutShort.payment.amount || 0).toFixed(2)}). That is why parents' numbers showed in full.
+        <form method="POST" action="/zq-admin/schools/${school._id}/alert-restore-trial" style="margin-top:10px"><button class="btn btn-orange">🧪 Restore the trial (mask again)</button></form></div>` : "";
+    const f = (k, v) => `<tr><td style="color:#64748b;width:230px">${k}</td><td><strong>${esc(v)}</strong></td></tr>`;
+    const content = `
+      <div style="max-width:1000px">
+        <p><a href="/zq-admin/schools/${school._id}">← ${esc(school.schoolName)}</a></p>
+        <h2 style="margin:6px 0 14px">🔔 Alert check - ${esc(school.schoolName)}</h2>
+        ${req.query.ok ? `<div style="background:#dcfce7;color:#166534;padding:12px 14px;border-radius:8px;margin-bottom:14px;white-space:pre-wrap">${esc(req.query.ok)}</div>` : ""}
+        ${req.query.err ? `<div style="background:#fee2e2;color:#991b1b;padding:12px 14px;border-radius:8px;margin-bottom:14px">⚠️ ${esc(req.query.err)}</div>` : ""}
+        ${lockBox}
+        ${cutBox}
+        <p style="margin:10px 0 0;font-size:12.5px"><a href="/zq-admin/school-trial-repair">🧪 Check all schools for trials ended by another school's payment →</a></p>
+        <h3 style="margin:20px 0 8px">Why</h3>
+        <table class="table" style="width:100%">${[
+          f("Listing active", school.active ? "yes" : "no"),
+          f("Trial ticked", school.trialActive ? "yes" : "no"),
+          f("Applications access", school.applicationsAccess || "auto"),
+          f("Trial started / ends", `${fmt(school.trialStartedAt)} / ${school.trialEndsAt ? fmt(school.trialEndsAt) : "until you end it"}`),
+          f("Subscription ends", fmt(school.subscriptionEndsAt)),
+          f("Access decision", `${acc.reason} - ${acc.label}`),
+          f("Mask unpaid schools", maskOn ? "on" : "off (ZQ_SCHOOL_MASK_INACTIVE=0)")
+        ].join("")}</table>
+        <h3 style="margin:20px 0 8px">Numbers that get this school's alerts</h3>
+        <table class="table" style="width:100%"><tr><th>Number</th><th>For</th><th>WhatsApp window</th><th>Shared with</th></tr>${rows.join("") || `<tr><td colspan="4">⚠️ No numbers - add a phone or notification contact.</td></tr>`}</table>
+        <h3 style="margin:20px 0 8px">Templates (outside the 24h window)</h3>
+        <div>${tpl}</div>
+        <h3 style="margin:20px 0 8px">Payments on this school / number</h3>
+        <table class="table" style="width:100%"><tr><th>Ref</th><th>Amount</th><th>Status</th><th>When</th><th>Belongs to</th></tr>${payRows}</table>
+        <h3 style="margin:22px 0 8px">Send a test alert (real alert path)</h3>
+        <form method="POST" action="/zq-admin/schools/${school._id}/alert-test" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input name="parent" value="0789901058" placeholder="Parent number" style="padding:8px;border:1px solid #cbd5e1;border-radius:6px;width:170px">
+          <select name="kind" style="padding:8px;border:1px solid #cbd5e1;border-radius:6px">
+            <option value="view">👁 Profile view</option>
+            <option value="enquiry">💬 Enquiry (creates a test enquiry lead)</option>
+          </select>
+          <button class="btn btn-blue">Send test</button>
+        </form>
+        <p style="font-size:12.5px;color:#64748b;margin-top:6px">The school's numbers get exactly what a parent would trigger; the admins get the delivery report (full number + what each number received).</p>
+      </div>`;
+    res.send(layout(`Alert check: ${school.schoolName}`, content));
+  } catch (err) {
+    res.redirect(`/zq-admin/schools/${req.params.id}?err=` + encodeURIComponent("Alert check: " + err.message));
+  }
+});
+
+router.post("/schools/:id/alert-restore-trial", requireSupplierAdmin, async (req, res) => {
+  const back = `/zq-admin/schools/${req.params.id}/alert-check`;
+  try {
+    const L = await import("../services/schoolApplicationLeads.js");
+    await L.restoreTrial(req.params.id);
+    res.redirect(back + "?ok=" + encodeURIComponent("🧪 Trial restored - parent numbers are masked again, with 🔓 Activate buttons."));
+  } catch (err) { res.redirect(back + "?err=" + encodeURIComponent(err.message)); }
+});
+
+// 🧪 All schools whose trial a DIFFERENT school's payment ended (shared number)
+router.get("/school-trial-repair", requireSupplierAdmin, async (req, res) => {
+  try {
+    const L = await import("../services/schoolApplicationLeads.js");
+    const list = typeof L.trialsEndedByOtherPayments === "function" ? await L.trialsEndedByOtherPayments(1000) : [];
+    const rows = list.map(x => `<tr><td><a href="/zq-admin/schools/${x.school._id}/alert-check">${esc(x.school.schoolName)}</a></td>
+      <td>${esc(L.displayZw(x.school.phone))}</td><td>${esc(x.payment.reference || "-")} · $${Number(x.payment.amount || 0).toFixed(2)}</td>
+      <td>${esc(x.school.trialEndedAt ? new Date(x.school.trialEndedAt).toLocaleString("en-GB", { timeZone: "Africa/Harare" }) : "-")}</td></tr>`).join("");
+    const content = `<div style="max-width:950px">
+      <h2 style="margin:6px 0 10px">🧪 Trials ended by another school's payment</h2>
+      ${req.query.ok ? `<div style="background:#dcfce7;color:#166534;padding:12px 14px;border-radius:8px;margin-bottom:14px">${esc(req.query.ok)}</div>` : ""}
+      <p style="font-size:13.5px;color:#475569">These schools share a phone number with a school that paid. The old rule matched payments by phone, so that payment switched their trial off and parents' numbers showed in full. The new rule only counts a school's OWN payments. Restoring puts them back on trial (same end date, listing unchanged).</p>
+      <table class="table" style="width:100%"><tr><th>School</th><th>Number</th><th>Payment that ended it</th><th>Trial ended</th></tr>
+      ${rows || `<tr><td colspan="4">✅ None found.</td></tr>`}</table>
+      ${list.length ? `<form method="POST" action="/zq-admin/school-trial-repair" style="margin-top:14px"><button class="btn btn-orange">🧪 Restore all ${list.length}</button></form>` : ""}
+    </div>`;
+    res.send(layout("Trial repair", content));
+  } catch (err) {
+    res.redirect("/zq-admin/schools?err=" + encodeURIComponent("Trial repair: " + err.message));
+  }
+});
+
+router.post("/school-trial-repair", requireSupplierAdmin, async (req, res) => {
+  try {
+    const L = await import("../services/schoolApplicationLeads.js");
+    const list = await L.trialsEndedByOtherPayments(1000);
+    for (const x of list) await L.restoreTrial(x.school._id);
+    res.redirect("/zq-admin/school-trial-repair?ok=" + encodeURIComponent(`🧪 Restored ${list.length} trial${list.length === 1 ? "" : "s"}.`));
+  } catch (err) {
+    res.redirect("/zq-admin/school-trial-repair?ok=" + encodeURIComponent("⚠️ " + err.message));
+  }
+});
+
+router.post("/schools/:id/alert-test", requireSupplierAdmin, async (req, res) => {
+  const back = `/zq-admin/schools/${req.params.id}/alert-check`;
+  try {
+    const school = await SchoolProfile.findById(req.params.id).lean();
+    if (!school) return res.redirect("/zq-admin/schools");
+    const d = String(req.body.parent || "").replace(/\D+/g, "");
+    const parentIntl = d.startsWith("0") && d.length === 10 ? "263" + d.slice(1) : d;
+    if (parentIntl.length < 11) throw new Error("Type the parent number, e.g. 0771234567.");
+    const parentLocal = "0" + parentIntl.slice(3);
+    const SN = await import("../services/schoolNotifications.js");
+    const results = req.body.kind === "enquiry"
+      ? await SN.notifyAllSchoolEnquiry(school, parentIntl, "Test enquiry from ZimQuote admin - please ignore.", { event: "🧪 Test enquiry (admin)" })
+      : await SN.notifyAllSchoolProfileView(school, parentLocal, { event: "🧪 Test profile view (admin)" });
+    const lines = (Array.isArray(results) ? results : []).map(r =>
+      `${r.phone}: ${r.ok ? "✅ " + (r.channel || "sent") : "❌ " + (r.error || "failed")}${r.shown ? " · showed " + r.shown : ""}`);
+    res.redirect(back + "?ok=" + encodeURIComponent(`Test sent.\n${lines.join("\n") || "No school numbers were alerted."}`));
+  } catch (err) {
+    res.redirect(back + "?err=" + encodeURIComponent(err.message));
+  }
+});
+
 router.get("/schools/:id/edit", requireSupplierAdmin, async (req, res) => {
   try {
     const school = await SchoolProfile.findById(req.params.id).lean();
