@@ -150,11 +150,13 @@ async function _sendAdmin(to, text, tpl, buttons = null) {
     await sendText(to, text);
     return "text";
   }
-  const name = process.env.ZQ_ADMIN_ALERT_TEMPLATE;
-  if (name) {
+  // Your approved admin template (ZQ_ADMIN_ALERT_TEMPLATE). ZQ_ADMIN_ACTIVITY_TEMPLATE
+  // can name another approved one to try first (zq_admin_card was filed as Marketing).
+  const names = [...new Set([process.env.ZQ_ADMIN_ACTIVITY_TEMPLATE, process.env.ZQ_ADMIN_ALERT_TEMPLATE].filter(Boolean))];
+  for (const name of names) {
     try {
       const { _sendTemplate } = await import("./buyerRequestNotifications.js");
-      await _sendTemplate(to, name, tpl);
+      await _sendTemplate(to, name, tpl.map(v => String(v ?? "").replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim() || "-"));
       return "template";
     } catch (e) {
       console.warn(`[ADMIN ALERTS] template ${name} → ${to}: ${e?.response?.data?.error?.message || e.message}`);

@@ -1644,7 +1644,7 @@ router.get("/schools/:id/alert-check", requireSupplierAdmin, async (req, res) =>
     try {
       const LA = await import("../services/zqLeadAlerts.js");
       const st = await LA.templateStatuses();
-      const names = ["zq_view_alert", "zq_enquiry_alert", "school_new_application", "school_profile_view", "school_new_enquiry", "school_new_lead"];
+      const names = ["school_app_card", "school_enq_msg_card", "school_enq_card", "zq_view_alert_btn", "school_profile_view", "school_new_enquiry"];
       const map = st?.map || {};
       tpl = (st?.error ? `<div style="color:#991b1b;font-size:12.5px">Meta status check: ${esc(st.error)}</div>` : "") + names.map(n => {
         const s = map[n];
@@ -1695,7 +1695,8 @@ router.get("/schools/:id/alert-check", requireSupplierAdmin, async (req, res) =>
         ${req.query.err ? `<div style="background:#fee2e2;color:#991b1b;padding:12px 14px;border-radius:8px;margin-bottom:14px">⚠️ ${esc(req.query.err)}</div>` : ""}
         ${lockBox}
         ${cutBox}
-        <p style="margin:10px 0 0;font-size:12.5px"><a href="/zq-admin/school-trial-repair">🧪 Check all schools for trials ended by another school's payment →</a></p>
+        <p style="margin:10px 0 0;font-size:13px"><a href="/zq-admin/zq-template-doctor"><strong>🩺 Why no buttons outside 24h? Open the template doctor →</strong></a></p>
+        <p style="margin:6px 0 0;font-size:12.5px"><a href="/zq-admin/school-trial-repair">🧪 Check all schools for trials ended by another school's payment →</a></p>
         <h3 style="margin:20px 0 8px">Why</h3>
         <table class="table" style="width:100%">${[
           f("Listing active", school.active ? "yes" : "no"),
@@ -1739,6 +1740,62 @@ router.post("/schools/:id/alert-restore-trial", requireSupplierAdmin, async (req
 });
 
 // 🧪 All schools whose trial a DIFFERENT school's payment ended (shared number)
+// ─────────────────────────────────────────────────────────────────────────────
+// 🩺 TEMPLATE DOCTOR - GET /zq-admin/zq-template-doctor
+// Buttons outside the 24h window need the button templates to be APPROVED on the
+// WhatsApp account that OWNS the ZimQuote bot number. This page shows every
+// account your Meta token reaches, which one owns the bot number, and where each
+// alert template really lives - with one tap to submit a missing one to the
+// right account.
+// ─────────────────────────────────────────────────────────────────────────────
+router.get("/zq-template-doctor", requireSupplierAdmin, async (req, res) => {
+  try {
+    const LA = await import("../services/zqLeadAlerts.js");
+    if (typeof LA.templateDoctor !== "function") throw new Error("services/zqLeadAlerts.js is an older version - deploy the new one.");
+    const d = await LA.templateDoctor();
+    const owner = d.accounts.find(a => a.owns);
+    const KEY = [["school_app_card", "Applications → View Application / All Applications"], ["school_enq_msg_card", "Enquiries (message shown) → View Enquiry / All Enquiries"], ["school_enq_card", "Enquiries → View Enquiry / All Enquiries"], ["zq_view_alert_btn", "Profile views → See Visitor (Activate card)"]];
+    const rows = KEY.map(([n, use]) => {
+      const mine = owner?.templates?.[n];
+      const elsewhere = d.accounts.filter(a => !a.owns && a.templates?.[n]).map(a => `${a.id} (${a.templates[n].status})`);
+      let verdict, canSubmit = false;
+      if (mine && mine.status === "APPROVED") verdict = `✅ APPROVED on the ZimQuote account · ${esc(String(mine.category || "").toLowerCase())} · ${esc(mine.language)} · buttons: ${esc(mine.buttons.join(", ") || "none")}`;
+      else if (mine) verdict = `⏳ ${esc(mine.status)} on the ZimQuote account${mine.reason ? " - " + esc(mine.reason) : ""}`;
+      else { verdict = `❌ NOT on the ZimQuote account${elsewhere.length ? ` - it was created on ANOTHER account: ${esc(elsewhere.join(", "))}` : ""}`; canSubmit = true; }
+      return `<tr><td><strong>${esc(n)}</strong><br><span style="font-size:12px;color:#64748b">${esc(use)}</span></td><td>${verdict}</td>
+        <td>${canSubmit ? `<form method="POST" action="/zq-admin/zq-template-doctor/submit"><input type="hidden" name="name" value="${esc(n)}"><button class="btn btn-orange">📤 Submit to ZimQuote account</button></form>` : ""}</td></tr>`;
+    }).join("");
+    const accRows = d.accounts.map(a => `<tr><td>${esc(a.id)}${a.owns ? ' <strong style="color:#166534">← owns the bot number</strong>' : ""}</td><td>${esc((a.phones || []).join(", ") || a.error || "-")}</td>
+      <td>${esc(Object.keys(a.templates || {}).join(", ") || "-")}</td></tr>`).join("");
+    const content = `<div style="max-width:1050px">
+      <h2 style="margin:6px 0 10px">🩺 WhatsApp template doctor</h2>
+      ${req.query.ok ? `<div style="background:#dcfce7;color:#166534;padding:12px;border-radius:8px;margin-bottom:12px">${esc(req.query.ok)}</div>` : ""}
+      ${req.query.err ? `<div style="background:#fee2e2;color:#991b1b;padding:12px;border-radius:8px;margin-bottom:12px">⚠️ ${esc(req.query.err)}</div>` : ""}
+      <p style="font-size:13.5px;color:#475569">Outside the 24-hour window WhatsApp only shows buttons through an <strong>approved template on the account that owns the bot number</strong>. A template approved on another account (for example the CRIPFCnt line) cannot be sent from ZimQuote - Meta refuses it and the school gets the old message with no button.</p>
+      ${owner ? "" : `<div style="background:#fee2e2;color:#991b1b;padding:12px;border-radius:8px">⚠️ None of the accounts below owns the bot phone id ${esc(d.botPhoneId)}. Put the ZimQuote account id in .env as WHATSAPP_BUSINESS_ACCOUNT_ID and restart.</div>`}
+      <h3 style="margin:16px 0 8px">Button templates</h3>
+      <table class="table" style="width:100%"><tr><th>Template</th><th>Where it is</th><th></th></tr>${rows}</table>
+      <h3 style="margin:18px 0 8px">WhatsApp accounts your token reaches</h3>
+      <table class="table" style="width:100%"><tr><th>Account id</th><th>Phone numbers</th><th>Alert templates on it</th></tr>${accRows}</table>
+      <p style="font-size:12.5px;color:#64748b;margin-top:8px">Bot phone id: ${esc(d.botPhoneId)} · .env account id: ${esc(d.envWaba || "not set")}</p>
+    </div>`;
+    res.send(layout("Template doctor", content));
+  } catch (err) {
+    res.send(layout("Template doctor", `<div style="background:#fee2e2;color:#991b1b;padding:14px;border-radius:8px">⚠️ ${esc(err.message)}</div>`));
+  }
+});
+
+router.post("/zq-template-doctor/submit", requireSupplierAdmin, async (req, res) => {
+  try {
+    const LA = await import("../services/zqLeadAlerts.js");
+    const name = String(req.body.name || "");
+    const st = await LA.submitToOwner(name);
+    res.redirect("/zq-admin/zq-template-doctor?ok=" + encodeURIComponent(`📤 ${name} submitted to the ZimQuote account - status: ${st}. Utility templates are usually approved within minutes to a few hours; buttons work outside 24h from then on, no restart needed.`));
+  } catch (err) {
+    res.redirect("/zq-admin/zq-template-doctor?err=" + encodeURIComponent(err.message));
+  }
+});
+
 router.get("/school-trial-repair", requireSupplierAdmin, async (req, res) => {
   try {
     const L = await import("../services/schoolApplicationLeads.js");

@@ -113,6 +113,61 @@ export const ALERT_TEMPLATES = {
     button: "Activate & View",
     example: ["Flint Hill Junior School", "077 XXX XX67", "22 Dec, 12:40"]
   },
+  school_enq_msg_card: {
+    isNew: true, use: "Schools · enquiry with the MESSAGE shown, parent number masked (View Enquiry / All Enquiries)",
+    body: "💬 *New parent enquiry*\n\n🏫 {{1}}\n📞 {{2}}\n🔖 Ref: {{3}}\n📅 {{4}}\n\n💬 Message: \"{{5}}\"\n\nTap *View Enquiry* to reply to this parent.",
+    buttons: ["💬 View Enquiry", "📋 All Enquiries"],
+    example: ["Divaris Makaharis", "078 XXX XX58", "ENQ-741AF", "31 Dec 2026, 17:30", "Do the fees include transport?"]
+  },
+  // ── CARD templates (31 Dec 2026): the SAME look as the in-chat cards, so a
+  // school (and the admin copy) gets the identical message + buttons outside the
+  // 24h window. Sent first; the _btn / older ones are fallbacks.
+  school_app_card: {
+    isNew: true, use: "Schools · new application - same as the in-chat card (View Application / All Applications)",
+    body: "📝 *New application received*\n\n🏫 {{1}}\n🎓 {{2}}\n🔖 Ref: {{3}}\n📅 {{4}}\n\nA parent has applied to your school through ZimQuote. Tap *View Application* to open it.",
+    buttons: ["📄 View Application", "📋 All Applications"],
+    example: ["Flint Hill Junior School", "Grade 2 · 2027 intake", "APP-F6D51", "22 Dec 2026, 06:34"]
+  },
+  school_enq_card: {
+    isNew: true, use: "Schools · new enquiry - same as the in-chat card (View Enquiry / All Enquiries)",
+    body: "💬 *New parent enquiry*\n\n🏫 {{1}}\n📝 {{2}}\n🔖 Ref: {{3}}\n📅 {{4}}\n\nA parent has sent your school a message through ZimQuote. Tap *View Enquiry* to read it.",
+    buttons: ["💬 View Enquiry", "📋 All Enquiries"],
+    example: ["Flint Hill Junior School", "Parent message", "ENQ-741AF", "31 Dec 2026, 17:30"]
+  },
+  school_view_card: {
+    isNew: true, use: "Schools · profile view - same as the in-chat card (Activate & View / Who Viewed Me)",
+    body: "👀 *A parent viewed your school profile*\n\n🏫 {{1}}\n📞 {{2}}\n⏰ {{3}}\n\nActivate your school plan to see their full number and contact them.",
+    buttons: ["🔓 Activate & View", "👀 Who Viewed Me"],
+    example: ["Mubeena Ebrahim Primary School", "071 XXX XX26", "23 Dec 2026, 13:46"]
+  },
+  zq_admin_activity: {
+    isNew: true, use: "Admins · every activity alert in the same layout as the in-chat admin alert (any time)",
+    body: "🔔 ZimQuote admin alert\n\n*{{1}}*\n{{2}}\n👤 {{3}}\n🖥 {{4}}\n\nReply ALERTS OFF to stop these alerts.",
+    buttons: [],
+    example: ["👁 School profile viewed: Mubeena Ebrahim Primary School", "Milton Park, Harare", "071 985 1126", "https://cripfcnt.com/zq-admin/schools/6a05aef203873656cf1cef6e"]
+  },
+  // ── Same alerts WITH the quick-reply button (31 Dec 2026). The approved
+  // zq_view_alert / zq_enquiry_alert / school_new_application were created
+  // WITHOUT a button (Meta: "Template does not contain button components"), so
+  // the button templates are separate names. Sent first; old names = fallback.
+  zq_view_alert_btn: {
+    isNew: true, use: "Schools + sellers · profile view, masked visitor, See Visitor → Activate (any time)",
+    body: "Someone viewed {{1}} on ZimQuote.\nVisitor: {{2}}\nVia: {{3}}\nTime: {{4}}\nTap See Visitor below for their details. This is an automated activity alert from ZimQuote.",
+    button: "See Visitor",
+    example: ["Tino Plumbing", "077 XXX XX18", "Facebook", "25 Dec, 17:52"]
+  },
+  zq_enquiry_alert_btn: {
+    isNew: true, use: "Schools + sellers · enquiry, View Enquiry → masked preview + Activate (any time)",
+    body: "New enquiry for {{1}} on ZimQuote.\nFrom: {{2}}\nMessage: {{3}}\nReference: {{4}}\nTap View Enquiry below to open it and reply. This is an automated alert from ZimQuote.",
+    button: "View Enquiry",
+    example: ["Firm Foundation Christian Academy", "077 XXX XX18", "Do the fees include transport?", "ENQ-FC0A9"]
+  },
+  school_new_application_btn: {
+    isNew: true, use: "Schools · new application, View Application → preview + Activate & Open (any time)",
+    body: "New student application received on ZimQuote.\nSchool: {{1}}\nGrade applied for: {{2}}\nReference: {{3}}\nReceived: {{4}}\nTap View Application below to open it. This is an automated alert from ZimQuote.",
+    button: "View Application",
+    example: ["Hillcrest College", "Form 1 · 2027 intake", "APP-7K2Q4", "21 Dec 2026, 22:30"]
+  },
   // Already live - listed so you can see their status; not submitted from here.
   school_new_enquiry:              { existing: true, use: "Schools · fallback enquiry alert (no button)" },
   school_profile_view:             { existing: true, use: "Schools · fallback profile view (no button)" },
@@ -125,29 +180,84 @@ export const ALERT_TEMPLATES = {
 
 // ── WABA id (same lookup as the Broadcast page) ──────────────────────────────
 let _waba = null;
-export async function wabaId() {
+// Every WhatsApp Business Account the token can reach (env id first)
+async function _wabaCandidates() {
   const env = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || process.env.META_WABA_ID || process.env.WABA_ID;
-  if (env) return env;
-  if (_waba) return _waba;
+  const ids = env ? [String(env)] : [];
   const t = TOKEN();
-  if (!t) return null;
+  if (t) {
+    try {
+      const r = await axios.get(`https://graph.facebook.com/${V}/debug_token`, { params: { input_token: t, access_token: t }, timeout: 10000 });
+      const sc = r.data?.data?.granular_scopes || [];
+      for (const id of sc.filter(x => /whatsapp/.test(x.scope || "")).flatMap(x => x.target_ids || [])) ids.push(String(id));
+    } catch (_) {}
+  }
+  return [...new Set(ids)];
+}
+async function _wabaPhones(id) {
   try {
-    const r = await axios.get(`https://graph.facebook.com/${V}/debug_token`, { params: { input_token: t, access_token: t }, timeout: 10000 });
-    const sc = r.data?.data?.granular_scopes || [];
-    const ids = [...new Set(sc.filter(x => /whatsapp/.test(x.scope || "")).flatMap(x => x.target_ids || []).map(String))];
-    // The token can see several WhatsApp accounts (ZimQuote line, CRIPFCnt line …):
-    // use the one that owns THIS bot's phone number, or the template list is the
-    // wrong account's and every ZimQuote button template looks "not found".
-    const pn = String(PNID() || "");
-    for (const id of ids) {
-      try {
-        const pr = await axios.get(`https://graph.facebook.com/${V}/${id}/phone_numbers`, { params: { fields: "id", limit: 50 }, headers: { Authorization: `Bearer ${t}` }, timeout: 10000 });
-        if ((pr.data?.data || []).some(x => String(x.id) === pn)) { _waba = id; break; }
-      } catch (_) {}
-    }
-    if (!_waba && ids[0]) _waba = ids[0];
-  } catch (_) {}
-  return _waba;
+    const pr = await axios.get(`https://graph.facebook.com/${V}/${id}/phone_numbers`,
+      { params: { fields: "id,display_phone_number,verified_name", limit: 50 }, headers: { Authorization: `Bearer ${TOKEN()}` }, timeout: 10000 });
+    return pr.data?.data || [];
+  } catch (_) { return null; }
+}
+/**
+ * The WhatsApp Business Account that OWNS this bot's phone number. Templates are
+ * per account: a template created on another account (e.g. the CRIPFCnt line)
+ * can't be sent from the ZimQuote number - Meta answers "#132001 does not exist".
+ */
+export async function wabaId() {
+  if (_waba) return _waba;
+  const ids = await _wabaCandidates();
+  const pn = String(PNID() || "");
+  for (const id of ids) {
+    const ph = await _wabaPhones(id);
+    if (ph && ph.some(x => String(x.id) === pn)) { _waba = id; return _waba; }
+  }
+  // Couldn't prove ownership: env id, else the first one (old behaviour) - not cached
+  return ids[0] || null;
+}
+
+const DOCTOR_NAMES = ["school_app_card", "school_enq_msg_card", "school_enq_card", "zq_view_alert_btn", "zq_view_alert", "school_profile_view", "school_new_enquiry", "school_new_lead"];
+/**
+ * Template doctor: for every account the token reaches - does it own the bot's
+ * number, and what state are the alert templates in there.
+ * → { botPhoneId, owner, accounts: [{ id, owns, phones, templates: { name: { status, category, language, buttons, vars } } }] }
+ */
+export async function templateDoctor(names = DOCTOR_NAMES) {
+  const pn = String(PNID() || "");
+  const out = { botPhoneId: pn, owner: "", envWaba: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || process.env.META_WABA_ID || process.env.WABA_ID || "", accounts: [] };
+  for (const id of await _wabaCandidates()) {
+    const phones = await _wabaPhones(id);
+    const acc = { id, owns: !!phones && phones.some(x => String(x.id) === pn), phones: (phones || []).map(x => `${x.display_phone_number || x.id}${x.verified_name ? " (" + x.verified_name + ")" : ""}`), templates: {}, error: phones ? "" : "cannot read this account" };
+    if (acc.owns) out.owner = id;
+    try {
+      let url = `https://graph.facebook.com/${V}/${id}/message_templates`;
+      let params = { limit: 200, fields: "name,status,language,category,components,rejected_reason" };
+      for (let page = 0; page < 6 && url; page++) {
+        const r = await axios.get(url, { params, headers: { Authorization: `Bearer ${TOKEN()}` }, timeout: 15000 });
+        for (const t of r.data?.data || []) {
+          if (!names.includes(t.name)) continue;
+          const body = (t.components || []).find(c => c.type === "BODY")?.text || "";
+          const btns = ((t.components || []).find(c => c.type === "BUTTONS")?.buttons || []).map(b => `${b.type}:${b.text}`);
+          const prev = acc.templates[t.name];
+          if (!prev || t.status === "APPROVED") acc.templates[t.name] = { status: t.status, category: t.category, language: t.language,
+            buttons: btns, vars: (body.match(/\{\{\d+\}\}/g) || []).length, reason: t.rejected_reason || "" };
+        }
+        url = r.data?.paging?.next || null; params = undefined;
+      }
+    } catch (e) { acc.error = errText(e); }
+    out.accounts.push(acc);
+  }
+  return out;
+}
+/** Submit one of ALERT_TEMPLATES to the account that owns the bot number. */
+export async function submitToOwner(name) {
+  _waba = null;
+  const id = await wabaId();
+  if (!_waba) throw new Error("Could not prove which WhatsApp account owns this bot number - set WHATSAPP_BUSINESS_ACCOUNT_ID in .env to the ZimQuote account id.");
+  void id;
+  return submitTemplate(name);
 }
 
 // ── status cache ─────────────────────────────────────────────────────────────
@@ -187,7 +297,26 @@ export async function isApproved(name) {
 export async function usable(name) { return (await isApproved(name)) !== false; }
 
 // ── send ─────────────────────────────────────────────────────────────────────
+// Button versions of templates that were approved WITHOUT a button
+export const BUTTON_VERSION = {
+  zq_view_alert: process.env.ZQ_VIEW_BTN_TEMPLATE || "zq_view_alert_btn",
+  zq_enquiry_alert: process.env.ZQ_ENQUIRY_BTN_TEMPLATE || "zq_enquiry_alert_btn",
+  school_new_application: process.env.ZQ_APP_BTN_TEMPLATE || "school_new_application_btn"
+};
 export async function sendTemplate(to, name, vars = [], payloads = [], header = null) {
+  const alt = payloads.length ? BUTTON_VERSION[name] : "";
+  if (alt && alt !== name) {
+    try { await _sendTemplateOnce(to, alt, vars, payloads, header); return true; }
+    catch (e) {
+      // Not approved yet → try the old name (Meta refuses buttons there - the
+      // caller's fallback chain then carries on, with both reasons logged)
+      try { await _sendTemplateOnce(to, name, vars, payloads, header); return true; }
+      catch (e2) { throw new Error(`${alt}: ${errText(e)} | ${name}: ${errText(e2)}`); }
+    }
+  }
+  return _sendTemplateOnce(to, name, vars, payloads, header);
+}
+async function _sendTemplateOnce(to, name, vars = [], payloads = [], header = null) {
   const components = [];
   if (header?.link) components.push({ type: "header", parameters: [{ type: "document", document: { link: header.link, filename: String(header.filename || "document.pdf").slice(0, 120) } }] });
   if (vars.length) components.push({ type: "body", parameters: vars.map(v => ({ type: "text", text: cut(oneLine(v) || "-", 900) })) });
@@ -271,14 +400,24 @@ export async function submitTemplate(name) {
   const components = [];
   if (t.header === "DOCUMENT") components.push({ type: "HEADER", format: "DOCUMENT", example: { header_handle: [await _sampleHandle()] } });
   components.push({ type: "BODY", text: t.body, example: { body_text: [t.example] } });
-  components.push({ type: "BUTTONS", buttons: (t.buttons || [t.button]).map(b => ({ type: "QUICK_REPLY", text: b })) });
+  const btns = (t.buttons || [t.button]).filter(Boolean);
+  if (btns.length) components.push({ type: "BUTTONS", buttons: btns.map(b => ({ type: "QUICK_REPLY", text: b })) });
+  const post = comps => axios.post(`https://graph.facebook.com/${V}/${id}/message_templates`,
+    { name, language: "en", category: "UTILITY", components: comps },
+    { headers: { Authorization: `Bearer ${TOKEN()}`, "Content-Type": "application/json" }, timeout: 20000 });
   try {
-    const r = await axios.post(`https://graph.facebook.com/${V}/${id}/message_templates`,
-      { name, language: "en", category: "UTILITY", components },
-      { headers: { Authorization: `Bearer ${TOKEN()}`, "Content-Type": "application/json" }, timeout: 20000 });
+    const r = await post(components);
     clearStatusCache();
     return r.data?.status || "PENDING";
-  } catch (e) { throw new Error(errText(e)); }
+  } catch (e) {
+    // Some accounts refuse emojis in button text - same buttons, plain text
+    if (btns.some(b => /[^\x00-\x7F]/.test(b)) && /button/i.test(errText(e))) {
+      const plain = components.map(c => c.type !== "BUTTONS" ? c : { ...c, buttons: c.buttons.map(b => ({ ...b, text: b.text.replace(/[^\x00-\x7F]/g, "").trim() })) });
+      try { const r2 = await post(plain); clearStatusCache(); return (r2.data?.status || "PENDING") + " (buttons without emoji)"; }
+      catch (e2) { throw new Error(errText(e2)); }
+    }
+    throw new Error(errText(e));
+  }
 }
 
 // A DOCUMENT header needs a sample file uploaded to Meta (Resumable Upload API).

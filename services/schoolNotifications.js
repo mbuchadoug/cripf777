@@ -43,7 +43,8 @@ function _timestamp() {
     month:  "short",
     year:   "numeric",
     hour:   "2-digit",
-    minute: "2-digit"
+    minute: "2-digit",
+    timeZone: "Africa/Harare"      // the server runs on UTC (alerts showed 15:27 for 17:27)
   });
 }
 
@@ -249,8 +250,13 @@ async function _notifyAll(school, notifyFn) {
   return _fanRun(phones, school.schoolName, school, p => notifyFn(p));
 }
 
-const _withNote = (r, info) => (r && info?.reason && r.ok && !/button/i.test(r.channel || ""))
-  ? { ...r, channel: `${r.channel} - masked, no button (Activate card on their next message)` } : r;
+const _withNote = (r, info, to = "") => {
+  if (!(r && info?.reason && r.ok && !/button/i.test(r.channel || ""))) return r;
+  // Keep WHY the button template was refused, so the admins see the real cause
+  let why = "";
+  try { why = to && typeof info.m?.lastViewAlertError === "function" ? info.m.lastViewAlertError(to) : ""; } catch (_) {}
+  return { ...r, channel: `${r.channel} - masked, no button (Activate card on their next message)`, error: why || r.error || "" };
+};
 const _okFromTrue = (r, channel) => (r === true ? { ok: true, channel } : r);
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -286,7 +292,7 @@ School: ${schoolName}
 Parent number: ${parentPhone}
 Time: ${ts}
 ${_t ? "\n🔒 " + _TRIAL_NOTE + "\n" : ""}
-This is an automated activity alert from ZimQuote.`), _t);
+This is an automated activity alert from ZimQuote.`), _t, normalizedTo);
   }
   const out = _res(normalizedTo, info, parentPhone, r);
   if (!_inFanout(normalizedTo, schoolName)) {
@@ -359,7 +365,7 @@ This is an automated activity alert from ZimQuote.`;
     parentPhone,
     message || "(no message)",
     ts
-  ], fallbackBody), _t);
+  ], fallbackBody), _t, normalizedTo);
   return done(_res(normalizedTo, info, parentPhone, r));
 }
 
@@ -394,7 +400,7 @@ School: ${schoolName}
 Parent number: ${parentPhone}
 Time: ${ts}
 
-This is an automated activity alert from ZimQuote.`), _t);
+This is an automated activity alert from ZimQuote.`), _t, normalizedTo);
   }
   const out = _res(normalizedTo, info, parentPhone, r);
   if (!_inFanout(normalizedTo, schoolName)) {
@@ -452,7 +458,7 @@ Time: ${ts}
 
 Reply to this message to contact them directly.
 
-This is an automated alert from ZimQuote.`), _t);
+This is an automated alert from ZimQuote.`), _t, normalizedTo);
   }
   const out = _res(normalizedTo, info, parentName, r);
   if (!_inFanout(normalizedTo, schoolName)) {
@@ -502,7 +508,7 @@ Time: ${ts}
 
 Contact them to confirm a visit date.
 
-This is an automated alert from ZimQuote.`), _t);
+This is an automated alert from ZimQuote.`), _t, normalizedTo);
   return done(_res(normalizedTo, info, parentName, r));
 }
 
@@ -548,7 +554,7 @@ Time: ${ts}
 
 Reply to check availability and follow up.
 
-This is an automated alert from ZimQuote.`), _t);
+This is an automated alert from ZimQuote.`), _t, normalizedTo);
   return done(_res(normalizedTo, info, parentName, r));
 }
 // ─────────────────────────────────────────────────────────────────────────────

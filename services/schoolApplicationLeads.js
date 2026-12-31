@@ -163,6 +163,12 @@ function _activity(payload) {
 
 // Template with optional quick-reply payloads (one per button, in order)
 async function _sendTemplate(to, name, vars = [], payloads = []) {
+  // With a button: the shared sender, which uses the BUTTON version of the template
+  if (payloads.length) {
+    const LA = await import("./zqLeadAlerts.js");
+    await LA.sendTemplate(to, name, vars.map(_cleanParam), payloads);
+    return;
+  }
   const components = [];
   if (vars.length) components.push({ type: "body", parameters: vars.map(v => ({ type: "text", text: _cleanParam(v) })) });
   payloads.forEach((p, i) => components.push({
@@ -583,7 +589,10 @@ export async function createSchoolApplication(data = {}, opts = {}) {
   // 📖 "Show the message, mask the number" (admin choice): the school reads the
   // enquiry straight away; the parent's number stays masked until the school is
   // activated. Stored raw so no model change is needed (lean() reads return it).
-  if (opts.showMessage === true && kind === "enquiry") {
+  // Parent enquiries show the MESSAGE to the school by default (the number stays
+  // masked until the school activates). ZQ_SCHOOL_ENQ_SHOW_MESSAGE=0 → hidden again.
+  const _showMsgDefault = !/^(0|false|off|no)$/i.test(String(process.env.ZQ_SCHOOL_ENQ_SHOW_MESSAGE ?? "1").trim());
+  if ((opts.showMessage === true || (opts.showMessage !== false && _showMsgDefault && message.length >= 3)) && kind === "enquiry") {
     await SOA.updateOne({ _id: lead._id }, { $set: { showMessage: true } }, { strict: false });
     try { lead.set("showMessage", true, { strict: false }); } catch (_) {}
   }
@@ -634,13 +643,12 @@ function _newCardText(school, lead) {
     `📅 ${fmtWhen(lead.createdAt)}\n\n` +
     `A parent has applied to your school through ZimQuote. Tap *View Application* to open it.`;
 }
-// Locked (trial / unpaid) school: the second button is Activate, so they can pay straight from the alert.
-const _cardButtons = (lead, school = null) => [
+// Same two buttons as the approved card templates: View … + All …
+// (a locked school taps View → masked preview with 🔓 Activate & Open).
+const _cardButtons = (lead, school = null) => { void school; return [
   { id: `sapp_open_${lead._id}`, title: _isEnq(lead) ? "💬 View Enquiry" : "📄 View Application" },
-  lead.lockedAtSend === true && (school?._id || lead.schoolId)
-    ? { id: `sapp_pkg_${school?._id || lead.schoolId}`, title: "🔓 Activate & View" }
-    : { id: _isEnq(lead) ? "sapp_list_enq" : "sapp_list", title: _isEnq(lead) ? "📋 All Enquiries" : "📋 All Applications" }
-];
+  { id: _isEnq(lead) ? "sapp_list_enq" : "sapp_list", title: _isEnq(lead) ? "📋 All Enquiries" : "📋 All Applications" }
+]; };
 
 // ═════════════════════════════════════════════════════════════════════════════
 // ADMIN DELIVERY REPORT - "how did the school receive this?"
@@ -660,9 +668,8 @@ export function adminCopyOn() {
 }
 export async function adminCopyPhones(schoolPhones = []) {
   if (!adminCopyOn()) return [];
-  let list = [];
-  try { const A = await import("./adminActivity.js"); list = typeof A.adminAlertPhones === "function" ? A.adminAlertPhones() : []; } catch (_) {}
-  if (!list.length) list = ["263771446827", "263789901058"];
+  // The admin number that receives every school alert "as the school" (ZQ_ADMIN_SCHOOL_COPY_PHONES to change)
+  const list = String(process.env.ZQ_ADMIN_SCHOOL_COPY_PHONES || "263771446827").split(/[,\s;]+/).filter(Boolean);
   const mine = new Set((schoolPhones || []).map(normZw));
   return [...new Set(list.map(normZw))].filter(p => p && p.length >= 11 && !mine.has(p));
 }
@@ -713,16 +720,17 @@ export async function reportSchoolDelivery({ school, event = "Alert", label = ""
     const noBtn = (results || []).find(r => r && r.channel !== "email" && (!r.ok || /no button|plain text/i.test(r.channel || "")));
     const detail = [
       place || school.schoolName,
-      why ? `🔒 ${SHORT[why] || why} - school sees ${parentShown || "a masked number"} + Activate` : "",
+      // (lock state shown only when the school number didn't get its button)
+      noBtn ? `⚠️ ${displayZw(noBtn.phone)} got it WITHOUT a button${noBtn.error ? " - Meta: " + String(noBtn.error).replace(/\s+/g, " ").slice(0, 120) : ""}` : "",
       pOk ? (parentName ? `Parent: ${parentName}` : "") : (parentLine && parentLine !== "no number given" ? `Parent: ${parentLine}` : ""),
-      extra,
-      noBtn ? `⚠️ ${displayZw(noBtn.phone)} got it WITHOUT a button${noBtn.error ? " (" + String(noBtn.error).replace(/\s+/g, " ").slice(0, 110) + ")" : ""}` : ""
+      extra
     ].filter(Boolean).join(" · ");
     const { adminActivity } = await import("./adminActivity.js");
     return await adminActivity({
       type, kind: kind || (type === "view" ? "school_view" : "school_delivery"),
       phone: pOk ? pNo : normZw(school.phone),
-      title: `${event}: ${label || school.schoolName}`,
+      // adminActivity adds the type icon itself - drop a leading emoji so it isn't doubled
+      title: `${String(event).replace(/^[^\p{L}\p{N}(]+/u, "")}: ${label || school.schoolName}`,
       detail, subject: subject || `${school._id}|${event}`,
       link: link || `/zq-admin/schools/${school._id}`
     });
@@ -742,6 +750,25 @@ async function _notifyLeadToPhone(lead, school, phone) {
   if (await _inWindow(phone)) {
     try { await sendButtons(phone, { text: _newCardText(school, lead), buttons: _cardButtons(lead, school) }); ok = true; channel = "card"; }
     catch (e) { error = _errText(e); }
+  }
+  // 1b) Outside the window: the CARD template - same text + same 2 buttons as the card above
+  if (!ok) {
+    try {
+      const LA = await import("./zqLeadAlerts.js");
+      const pl = [`sapp_open_${lead._id}`, enq ? "sapp_list_enq" : "sapp_list"];
+      const tries = [];
+      // Enquiry whose message is shown: the message in full, the parent number masked
+      // (full once the school is activated)
+      if (enq && (_msgOpen(lead) || (lead.lockedAtSend === false && String(lead.message || "").trim()))) {
+        tries.push({ name: process.env.ZQ_SCHOOL_ENQ_MSG_CARD || "school_enq_msg_card",
+          vars: [label, _alertNo(lead) || "A parent", lead.ref, ts, _cut(String(lead.message || "").replace(/\s+/g, " "), 600)], payloads: pl });
+      }
+      tries.push({ name: enq ? (process.env.ZQ_SCHOOL_ENQ_CARD || "school_enq_card") : (process.env.ZQ_SCHOOL_APP_CARD || "school_app_card"),
+        vars: [label, enq ? _aboutLine(lead) : _gradeLine(lead), lead.ref, ts], payloads: pl });
+      const r = await LA.sendFirst(phone, tries);
+      if (r.ok) { ok = true; channel = `${r.name} template (same card + buttons)`; }
+      else if (r.error) error = r.error;
+    } catch (e) { error = `card template: ${_errText(e)}`; }
   }
   // 2) Locked school: zq_enquiry_alert - View Enquiry opens the masked preview + 🔓 Activate (like View Application)
   if (!ok && enq && lead.lockedAtSend === true) {
@@ -795,7 +822,8 @@ async function _notifyLeadToPhone(lead, school, phone) {
     } catch (e) { error += ` | text: ${_errText(e)}`; }
   }
   console.log(`[SCHOOL LEAD] ${lead.ref} → ${phone}: ${ok ? channel : "FAILED " + error}`);
-  return { ok, channel, error: ok ? "" : error.slice(0, 300), pending };
+  // A no-button fallback keeps the reason the button templates were refused
+  return { ok, channel, error: (ok && !pending) ? "" : error.replace(/^ \| /, "").slice(0, 300), pending };
 }
 
 async function _recordNotify(leadId, results) {
@@ -1637,6 +1665,9 @@ Send it like *0771234567*, or tap *Use This Number*.`);
  * (caller then sends the normal masked alert and an Activate card follows on
  * the school's next message).
  */
+// Why the last button alert to a number fell back (shown to the admins)
+const _viewErr = new Map();
+export function lastViewAlertError(phone) { return _viewErr.get(normZw(phone)) || ""; }
 export async function sendTrialViewAlert({ school, phone, parentShown = "A parent", label = "", ts = "", via = "", headline = "" }) {
   const to = normZw(phone);
   const name = label || school.schoolName;
@@ -1644,21 +1675,33 @@ export async function sendTrialViewAlert({ school, phone, parentShown = "A paren
   if (await _inWindow(to)) {
     try {
       await sendButtons(to, {
-        text: `👀 *${headline || "A parent viewed your school profile"}*\n\n🏫 ${name}\n📞 ${parentShown}\n📍 Via: ${how}\n⏰ ${ts || fmtWhen(new Date())}\n\n` +
+        text: `👀 *${headline || "A parent viewed your school profile"}*\n\n🏫 ${name}\n📞 ${parentShown}\n⏰ ${ts || fmtWhen(new Date())}\n\n` +
               `Activate your school plan to see their full number and contact them.`,
         buttons: [{ id: `sapp_pkg_${school._id}`, title: "🔓 Activate & View" }, { id: "school_contacts", title: "👀 Who Viewed Me" }]
       });
       return { ok: true, channel: "buttons (in 24h window)" };
     } catch (_) {}
   }
-  // Outside the window: approved zq_view_alert - See Visitor opens the 🔓 Activate card (like View Application)
+  // Outside the window: a 👀 card template ONLY if one is set in .env
+  // (ZQ_SCHOOL_VIEW_CARD) - school_view_card / school_view_alert were filed as
+  // Marketing, so by default views go straight to zq_view_alert_btn below.
+  if (process.env.ZQ_SCHOOL_VIEW_CARD) {
+    try {
+      const LA = await import("./zqLeadAlerts.js");
+      const r = await LA.sendFirst(to, [{ name: process.env.ZQ_SCHOOL_VIEW_CARD,
+        vars: [name, parentShown, ts || fmtWhen(new Date())], payloads: [`sapp_pkg_${school._id}`, "school_contacts"] }]);
+      if (r.ok) { _viewErr.delete(to); return { ok: true, channel: `${r.name} template (same card + buttons)` }; }
+      if (r.error) _viewErr.set(to, r.error);
+    } catch (e) { _viewErr.set(to, _errText(e)); }
+  }
+  // Next: approved zq_view_alert - See Visitor opens the 🔓 Activate card (like View Application)
   try {
     const LA = await import("./zqLeadAlerts.js");
     const r = await LA.sendLockedViewAlert(to, { label: name, visitor: parentShown, via: how,
       ts: ts || fmtWhen(new Date()), activate: `sapp_pkg_${school._id}`, later: "main_menu_back" });
-    if (r.ok) return { ok: true, channel: `${r.name || "zq_view_alert"} template (See Visitor button)` };
-    if (r.error) console.warn(`[SCHOOL VIEW] button templates: ${r.error}`);
-  } catch (e) { console.warn(`[SCHOOL VIEW] button templates: ${_errText(e)}`); }
+    if (r.ok) { _viewErr.delete(to); return { ok: true, channel: `${r.name || "zq_view_alert"} template (See Visitor button)` }; }
+    if (r.error) { _viewErr.set(to, r.error); console.warn(`[SCHOOL VIEW] button templates: ${r.error}`); }
+  } catch (e) { _viewErr.set(to, _errText(e)); console.warn(`[SCHOOL VIEW] button templates: ${_errText(e)}`); }
   if (VIEW_TEMPLATE) {
     try {
       await _sendTemplate(to, VIEW_TEMPLATE, [name, parentShown, ts || fmtWhen(new Date())], [`sapp_pkg_${school._id}`]);
