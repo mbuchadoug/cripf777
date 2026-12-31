@@ -1,79 +1,85 @@
-# ZimQuote: school alerts for trial and unpaid schools (31 Dec 2026)
+# ZimQuote: school alerts with buttons outside 24h + an admin copy (31 Dec 2026, v2)
 
-## What was wrong (Flint Hill)
-A payment was matched to a school by **phone number** as well as by school.
-Flint Hill shares a number with another school that paid $100. That payment
-switched Flint Hill's trial off, so parents' full numbers went out with no
-buttons, on the old `school_profile_view` template. The harness reproduces your
-screenshot exactly with the old code.
+## Why Tots Academy got a plain message with no button
+Before sending the button template `zq_view_alert`, the code asked Meta which
+templates are approved. Your Meta token can see more than one WhatsApp account
+(ZimQuote line, CRIPFCnt line). The code read the template list from the first
+account, which was probably not the ZimQuote line. That list doesn't contain
+`zq_view_alert`, so the code skipped it as "not approved" and sent the old
+button-less `school_profile_view`.
 
-Now only a school's **own** payments count. Any trial that was switched off this
-way has to be restored once (step 4).
+I reproduced your screenshot word for word with the code you have now.
 
-## What changes
-| File | Change |
-|---|---|
-| services/schoolApplicationLeads.js | Payments are matched by school only. **Unpaid (inactive or expired) schools are masked too**, with the same 🔓 Activate buttons and $100 EcoCash (`ZQ_SCHOOL_MASK_INACTIVE=0` turns this off). Adds the admin delivery report and the trial repair. |
-| services/schoolNotifications.js | Views, enquiries, visit and place requests, Apply taps and Smart Card leads go out masked with buttons. In the 24h window that is a buttons card; outside it, `zq_view_alert` (See Visitor) or `zq_enquiry_alert` (View Enquiry). Each event sends the admins **one** report: the real number, plus what each school number got (template or buttons, ✅ or ❌). |
-| services/schoolApplicationForm.js | "Application form opened" for a locked school: masked, with Activate, and works outside 24h. Sends the admin report. |
-| routes/supplierAdmin.js | School Activity (admin on behalf of a parent) passes the real number to the admin report (2 lines). |
-| routes/schoolAdmin.js | New **🔔 Alert Check** button on every school page, a **Send test** button, and **/zq-admin/school-trial-repair**. |
-
-Paid schools behave as before: full number on the same templates.
+## What this changes
+- **The right WhatsApp account.** The code now picks the account that owns the bot's own number, 263771143904.
+- **Button templates always really go to Meta.** Nothing is skipped on a guess any more.
+- **Language fix.** If a template only exists as English (US) or English (UK), it resends in that language.
+- **Second button template.** If Meta refuses `zq_view_alert`, the view goes out on `zq_enquiry_alert`, which carries the same masked number and the same 🔓 button.
+- **Outside 24h the school gets:**
+  - **Views, Apply taps and application-form opens:** `zq_view_alert` → **See Visitor** → the $100 Activate card.
+  - **Enquiries, visits and place enquiries:** `zq_enquiry_alert` → **View Enquiry** → masked preview + Activate.
+  - **Applications:** `school_new_application` → **View Application** → "🔒 Application preview" with **Activate & Open / All Applications / Menu**.
+- **Inside 24h the school gets the buttons cards from your screenshots:**
+  - views: "A parent viewed your school profile" with **Activate & View / Who Viewed Me**;
+  - applications: "New application received" with **View Application** and the Activate button.
+- **Admins:**
+  - each admin number gets a **copy of exactly what the school got**: same template, same buttons, same masked number;
+  - plus the short alert as before ("School profile viewed: X · Chisipite, Harare · 🔒 trial…") with the **full** customer number.
+  - The long "School got →" text is gone.
+- **Alert Check page** (school page → 🔔 Alert Check) now shows which WhatsApp account is used and the last error Meta gave for each button template.
 
 ## 1. Check the server files (stop if any line says FAILED)
 ```bash
 cd /var/www/cripf777
 md5sum -c <<'EOF'
-fdd4efe236da749df2a4608941e7b3c0  services/schoolApplicationLeads.js
-b0b9f8adcb7df1f6fdcd62d4c2a65e6a  services/schoolNotifications.js
-b50784c770e854edecbb236e4a54e03b  services/schoolApplicationForm.js
-c9d61f5cbda6aa638a3dbe4d5ed25564  routes/supplierAdmin.js
-85355229a6c72a936bf0822faaafcaca  routes/schoolAdmin.js
+03833d6e3d6e0d08e7d021b97366e33b  services/schoolApplicationLeads.js
+6e19c96a2593e69f2d76cd14db424203  services/schoolNotifications.js
+0fca6b2cd5dbffba716d0ac2f5ee351f  services/schoolApplicationForm.js
+60dbd28f3b0a2efe6c66db202094bf88  services/zqLeadAlerts.js
+4473a26409b5e756ef6a194d5ea332e0  routes/schoolAdmin.js
 EOF
 ```
-If `schoolApplicationLeads.js` FAILS, don't deploy. Send me that file first; it was not in this upload.
+If `zqLeadAlerts.js` FAILS, don't deploy. Send me that file.
 
 ## 2. Back up and deploy
 ```bash
 cd /var/www/cripf777
-B=backup_school_alerts_$(date +%Y%m%d_%H%M); mkdir -p $B/services $B/routes
-cp services/{schoolApplicationLeads,schoolNotifications,schoolApplicationForm}.js $B/services/
-cp routes/{supplierAdmin,schoolAdmin}.js $B/routes/
-# upload the zip, then:
-unzip -o ~/zimquote-school-alerts.zip -d /tmp/zqsa
-cp /tmp/zqsa/services/*.js services/ && cp /tmp/zqsa/routes/*.js routes/
+B=backup_school_alerts2_$(date +%Y%m%d_%H%M); mkdir -p $B/services $B/routes
+cp services/{schoolApplicationLeads,schoolNotifications,schoolApplicationForm,zqLeadAlerts}.js $B/services/ && cp routes/schoolAdmin.js $B/routes/
+unzip -o ~/zimquote-school-alerts-v2.zip -d /tmp/zqsa2
+cp /tmp/zqsa2/services/*.js services/ && cp /tmp/zqsa2/routes/*.js routes/
 md5sum -c <<'EOF'
-03833d6e3d6e0d08e7d021b97366e33b  services/schoolApplicationLeads.js
-6e19c96a2593e69f2d76cd14db424203  services/schoolNotifications.js
-0fca6b2cd5dbffba716d0ac2f5ee351f  services/schoolApplicationForm.js
-b268bc428d738681b19d90b06a99d0cc  routes/supplierAdmin.js
-4473a26409b5e756ef6a194d5ea332e0  routes/schoolAdmin.js
+3b0910f18b7048bbd64638c4bf55d591  services/schoolApplicationLeads.js
+132065148c1962b0f4a9703fe33eeb2f  services/schoolNotifications.js
+4bea1dafa434c42cb48aa77948898e98  services/schoolApplicationForm.js
+0e94019fb7b76d21b232746facbda57e  services/zqLeadAlerts.js
+12be8c3e2c6fdbbfc65ea3d3d1190cd7  routes/schoolAdmin.js
 EOF
-pm2 restart cripfcnt && pm2 logs cripfcnt --lines 40
+pm2 restart cripfcnt
 ```
-No new templates are needed. These files use the approved `zq_view_alert`, `zq_enquiry_alert` and `school_new_application`. No `.env` change is needed.
+Optional but safest: if you know the ZimQuote WhatsApp Business Account ID (WhatsApp Manager → Account tools), put it in `.env`:
+```
+WHATSAPP_BUSINESS_ACCOUNT_ID=<that id>
+```
+Then run `pm2 restart cripfcnt --update-env`.
 
 ## 3. Undo
 ```bash
 cd /var/www/cripf777 && cp $B/services/*.js services/ && cp $B/routes/*.js routes/ && pm2 restart cripfcnt
 ```
 
-## 4. Restore cut-short trials (do this once)
-Open **https://cripfcnt.com/zq-admin/school-trial-repair**. It lists every school whose trial another school's payment ended. It skips trials you ended yourself. Tap **Restore all**.
-
-## 5. Test (Flint Hill)
-1. Open Flint Hill and tap **🔔 Alert Check**. It should say **🔒 MASKED - TRIAL**. The page also shows:
-   - every number that gets the alerts, flagging admin numbers, whether each is inside 24h, and other schools on the same number;
-   - template approval status;
-   - the school's payments.
-2. Type a parent number and tap **Send test** (Profile view). The page lists what each number got. For example:
-   - `263771446827: ✅ zq_view_alert template (See Visitor button) · showed 078 XXX XX58`
-3. On the school phone, tap **See Visitor**. It opens the **🔓 Activate & View** card with the $100 EcoCash payment.
-4. On the admin phones, check the report: "School profile viewed: Flint Hill… 🔒 TRIAL · school saw 078 XXX XX58 + 🔓 Activate $100 · School got → …". Its "Customer number" is the **full** parent number.
-5. Repeat with **Enquiry**. The school gets `zq_enquiry_alert` (View Enquiry, message hidden). The admin report shows the real number and the message.
-6. Test an unpaid (inactive) school the same way. It should also say **MASKED - NOT ACTIVATED**.
+## 4. Test (2 minutes)
+1. Open Tots Academy and tap **🔔 Alert Check**. Check the "WhatsApp account" line, then tap **Send test** (Profile view).
+   - Each line should say `zq_view_alert template (See Visitor button) · showed 078 XXX XX58`.
+2. On the school phone, the message has a **See Visitor** button. Tapping it opens the Activate card ($100, EcoCash).
+3. Both admin phones get the same message, plus the short admin alert with the full number.
+4. If a line says something other than `zq_view_alert`, the page now shows Meta's own error under "Templates". Send me that line.
+5. Watch the log for Meta errors:
+   ```bash
+   pm2 logs cripfcnt --lines 200 | grep "ZQ TEMPLATE"
+   ```
+   No output means no button template was refused.
 
 ## Switches (.env, optional)
-- `ZQ_SCHOOL_MASK_INACTIVE=0`: mask trial schools only, and give unpaid schools full numbers as before.
-- `ZQ_SCHOOL_DELIVERY_REPORT=0`: no extra admin report for enquiries and applications. Views keep their single admin alert.
+- `ZQ_ADMIN_SCHOOL_COPY=0`: stop the admin copies.
+- `ZQ_SCHOOL_MASK_INACTIVE=0`: mask trial schools only.

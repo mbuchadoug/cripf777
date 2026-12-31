@@ -102,6 +102,7 @@ const _TRIAL_NOTE = "Complete your ZimQuote activation to see the full number - 
 // admin report for all of them. A single-number call outside a wrapper reports
 // for itself.
 const _fanout = new Map();
+const _copies = new Set();   // "phone|label" of admin copies in the current fan-out
 function _inFanout(phone, label) {
   const t = _fanout.get(`${_normalizeZimPhone(phone)}|${label}`);
   return !!t && Date.now() - t < 120000;
@@ -218,17 +219,34 @@ function _fanEnd(phones, label) {
   for (const p of phones) _fanout.delete(`${_normalizeZimPhone(p)}|${label}`);
   if (_fanout.size > 3000) _fanout.clear();
 }
+// Admin numbers that are not the school's own get the SAME alert (copy), so the
+// admins see exactly what the school sees - template, buttons and masking.
+async function _adminCopies(phones) {
+  try { const m = await _leads(); return typeof m.adminCopyPhones === "function" ? await m.adminCopyPhones(phones) : []; }
+  catch (_) { return []; }
+}
+async function _fanRun(phones, label, school, fn) {
+  const norm = [...new Set(phones.map(_normalizeZimPhone).filter(Boolean))];
+  const copies = await _adminCopies(norm);
+  const all = [...phones, ...copies];
+  _fanBegin(all, label, school);
+  for (const c of copies) _copies.add(`${c}|${label}`);
+  try {
+    const settled = await Promise.allSettled(all.map(p => fn(p, label)));
+    const copySet = new Set(copies);
+    // The report covers the SCHOOL's numbers; the copies are the admins' view of it
+    return settled.map((s, i) => (s.status === "fulfilled" && !copySet.has(_normalizeZimPhone(all[i])) ? s.value : null)).filter(Boolean);
+  } finally {
+    _fanEnd(all, label);
+    for (const c of copies) _copies.delete(`${c}|${label}`);
+  }
+}
 async function _notifyAll(school, notifyFn) {
   // Always notify the primary phone PLUS any extra notification contacts.
   // notificationContacts are additional numbers - they never replace the primary.
   const extra  = Array.isArray(school.notificationContacts) ? school.notificationContacts : [];
   const phones = [...new Set([school.phone, ...extra])].filter(Boolean);
-
-  _fanBegin(phones, school.schoolName, school);
-  try {
-    const settled = await Promise.allSettled(phones.map(phone => notifyFn(phone)));
-    return settled.map(s => (s.status === "fulfilled" ? s.value : null)).filter(Boolean);
-  } finally { _fanEnd(phones, school.schoolName); }
+  return _fanRun(phones, school.schoolName, school, p => notifyFn(p));
 }
 
 const _withNote = (r, info) => (r && info?.reason && r.ok && !/button/i.test(r.channel || ""))
@@ -366,7 +384,7 @@ export async function notifySchoolApplicationInterest(schoolPhone, schoolName, p
     parentPhone = _t.m.maskDigits(parentPhone);
     r = _okFromTrue(await _t.m.sendTrialViewAlert({ school: _t.school, phone: normalizedTo, parentShown: parentPhone, label: schoolName, ts,
       via: "Tapped Apply - started an application", headline: "A parent started an application" }), "Activate buttons");
-    if (!r) _t.m.noteActivateNudge(normalizedTo, _t.school._id).catch(() => {});
+    if (!r && !_copies.has(`${normalizedTo}|${schoolName}`)) _t.m.noteActivateNudge(normalizedTo, _t.school._id).catch(() => {});
   }
   if (!r) {
     r = _withNote(await _deliver(normalizedTo, "school_application_interest", [schoolName, parentPhone, ts],
@@ -419,7 +437,7 @@ export async function notifySchoolNewLead(schoolPhone, schoolName, parentName, a
     parentName = _t.m.maskFree(parentName); actionLabel = _t.m.maskDigits(actionLabel);
     r = _okFromTrue(await _t.m.sendTrialViewAlert({ school: _t.school, phone: normalizedTo, parentShown: parentName, label: schoolName, ts,
       via: `${actionLabel}${source ? " (" + source + ")" : ""}`.slice(0, 120), headline: "New parent lead on ZimQuote" }), "Activate buttons");
-    if (!r) _t.m.noteActivateNudge(normalizedTo, _t.school._id).catch(() => {});
+    if (!r && !_copies.has(`${normalizedTo}|${schoolName}`)) _t.m.noteActivateNudge(normalizedTo, _t.school._id).catch(() => {});
   }
 
   if (!r) {
@@ -632,11 +650,7 @@ export function schoolBranchPhones(school, branch) {
 async function _notifyBranch(school, branch, fn) {
   const label = schoolBranchLabel(school, branch);
   const phones = schoolBranchPhones(school, branch);
-  _fanBegin(phones, label, school);
-  try {
-    const settled = await Promise.allSettled(phones.map(p => fn(p, label)));
-    return { label, results: settled.map(s => (s.status === "fulfilled" ? s.value : null)).filter(Boolean) };
-  } finally { _fanEnd(phones, label); }
+  return { label, results: await _fanRun(phones, label, school, fn) };
 }
 
 // "Branch opened" alert. Throttled per parent+branch (30 min) so a parent

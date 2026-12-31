@@ -1652,6 +1652,12 @@ router.get("/schools/:id/alert-check", requireSupplierAdmin, async (req, res) =>
         const ok = /approved/i.test(status);
         return `<span style="display:inline-block;margin:3px 6px 3px 0;padding:3px 9px;border-radius:12px;font-size:12px;background:${ok ? "#dcfce7" : "#fee2e2"};color:${ok ? "#166534" : "#991b1b"}">${esc(n)}: ${esc(status)}${s?.category ? " · " + esc(String(s.category).toLowerCase()) : ""}</span>`;
       }).join("");
+      try {
+        const waba = await LA.wabaId();
+        const errs = typeof LA.lastTemplateErrors === "function" ? LA.lastTemplateErrors() : {};
+        tpl += `<div style="font-size:12px;color:#64748b;margin-top:4px">WhatsApp account: ${esc(waba || "unknown")}</div>` +
+          Object.entries(errs).map(([n, x]) => `<div style="font-size:12.5px;color:#991b1b;margin-top:4px">⚠️ Last ${esc(n)} send failed ${esc(x.at)}: ${esc(x.error)}</div>`).join("");
+      } catch (_) {}
     } catch (e) { tpl = `<span style="color:#991b1b">Could not read template status: ${esc(e.message)}</span>`; }
 
     // Payments that count (this school only) + payments that only share the number

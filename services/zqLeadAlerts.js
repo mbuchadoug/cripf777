@@ -134,8 +134,18 @@ export async function wabaId() {
   try {
     const r = await axios.get(`https://graph.facebook.com/${V}/debug_token`, { params: { input_token: t, access_token: t }, timeout: 10000 });
     const sc = r.data?.data?.granular_scopes || [];
-    const hit = sc.find(x => x.scope === "whatsapp_business_management" && (x.target_ids || []).length) || sc.find(x => (x.target_ids || []).length);
-    if (hit?.target_ids?.[0]) _waba = String(hit.target_ids[0]);
+    const ids = [...new Set(sc.filter(x => /whatsapp/.test(x.scope || "")).flatMap(x => x.target_ids || []).map(String))];
+    // The token can see several WhatsApp accounts (ZimQuote line, CRIPFCnt line …):
+    // use the one that owns THIS bot's phone number, or the template list is the
+    // wrong account's and every ZimQuote button template looks "not found".
+    const pn = String(PNID() || "");
+    for (const id of ids) {
+      try {
+        const pr = await axios.get(`https://graph.facebook.com/${V}/${id}/phone_numbers`, { params: { fields: "id", limit: 50 }, headers: { Authorization: `Bearer ${t}` }, timeout: 10000 });
+        if ((pr.data?.data || []).some(x => String(x.id) === pn)) { _waba = id; break; }
+      } catch (_) {}
+    }
+    if (!_waba && ids[0]) _waba = ids[0];
   } catch (_) {}
   return _waba;
 }
@@ -182,19 +192,44 @@ export async function sendTemplate(to, name, vars = [], payloads = [], header = 
   if (header?.link) components.push({ type: "header", parameters: [{ type: "document", document: { link: header.link, filename: String(header.filename || "document.pdf").slice(0, 120) } }] });
   if (vars.length) components.push({ type: "body", parameters: vars.map(v => ({ type: "text", text: cut(oneLine(v) || "-", 900) })) });
   payloads.forEach((p, i) => components.push({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: String(p) }] }));
-  await axios.post(`https://graph.facebook.com/${V}/${PNID()}/messages`,
-    { messaging_product: "whatsapp", to: intl(to), type: "template", template: { name, language: { code: "en" }, components } },
+  const post = code => axios.post(`https://graph.facebook.com/${V}/${PNID()}/messages`,
+    { messaging_product: "whatsapp", to: intl(to), type: "template", template: { name, language: { code }, components } },
     { headers: { Authorization: `Bearer ${TOKEN()}`, "Content-Type": "application/json" }, timeout: 15000 });
+  try { await post("en"); }
+  catch (e) {
+    // #132001 = no "en" version: the template may have been created as English (US) / (UK)
+    if (e?.response?.data?.error?.code !== 132001 && !/132001|does not exist/i.test(errText(e))) throw e;
+    let alt = "";
+    try { alt = (await templateStatuses())?.map?.[name]?.language || ""; } catch (_) {}
+    const tries = [...new Set([alt, "en_US", "en_GB"].filter(c => c && c !== "en"))];
+    let last = e;
+    for (const c of tries) { try { await post(c); return true; } catch (e2) { last = e2; } }
+    throw last;
+  }
   return true;
 }
-/** Try templates in order, skipping ones known not to be approved. → { ok, name, error } */
+// Last error per template (shown on Admin → School → 🔔 Alert Check)
+const _lastErr = new Map();
+export function lastTemplateErrors() { return Object.fromEntries(_lastErr); }
+/**
+ * Try templates in order → { ok, name, error }. Every template is really tried:
+ * Meta's answer decides (a status lookup on the wrong account used to skip
+ * approved templates as "not approved" and drop the buttons).
+ */
 export async function sendFirst(to, attempts = []) {
   let error = "";
   for (const a of attempts) {
     if (!a?.name) continue;
-    if (!(await usable(a.name))) { error += ` | ${a.name}: not approved`; continue; }
-    try { await sendTemplate(to, a.name, a.vars || [], a.payloads || [], a.header || null); return { ok: true, name: a.name, error: "" }; }
-    catch (e) { error += ` | ${a.name}: ${errText(e)}`; }
+    try {
+      await sendTemplate(to, a.name, a.vars || [], a.payloads || [], a.header || null);
+      _lastErr.delete(a.name);
+      return { ok: true, name: a.name, error: "" };
+    } catch (e) {
+      const m = errText(e);
+      error += ` | ${a.name}: ${m}`;
+      _lastErr.set(a.name, { at: new Date().toISOString(), error: String(m).slice(0, 200) });
+      console.warn(`[ZQ TEMPLATE] ${a.name} → ${intl(to)} failed: ${m}`);
+    }
   }
   return { ok: false, name: "", error: error.replace(/^ \| /, "") };
 }
@@ -209,7 +244,11 @@ export async function sendLockedViewAlert(to, { label = "your business", visitor
   const when = ts || new Date().toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Harare" });
   const vars = [label, visitor || "A visitor", via || "ZimQuote", when];
   void later;
-  return sendFirst(to, [{ name: "zq_view_alert", vars, payloads: [activate] }]);
+  // Same button (→ 🔓 Activate) on the enquiry template if the view template is refused
+  return sendFirst(to, [
+    { name: "zq_view_alert", vars, payloads: [activate] },
+    { name: "zq_enquiry_alert", vars: [label, visitor || "A visitor", `Viewed your profile (${via || "ZimQuote"}) - tap below to see who`, `VIEW ${when}`], payloads: [activate] }
+  ]);
 }
 
 /**

@@ -277,16 +277,21 @@ export async function notifySchoolApplyLinkOpened({ school, visitorPhone, source
         subject: `${school._id}|apply|${visitorPhone || ""}`
       }).catch(() => {});
     };
+    // Admins get a copy of exactly what the school gets
+    let _copies = [];
+    try { if (L?.adminCopyPhones) _copies = await L.adminCopyPhones([notifyNum]); } catch (_) {}
     if (_locked && L?.sendTrialViewAlert) {
-      const r = await L.sendTrialViewAlert({ school, phone: notifyNum, parentShown: visitorPhone ? L.maskPhone(visitorPhone) : "A parent",
-        label: school.schoolName, ts: timeStr, via: `Opened your application form (${sourceLabel})`, headline: "Someone opened your application form" });
+      const _args = { school, parentShown: visitorPhone ? L.maskPhone(visitorPhone) : "A parent",
+        label: school.schoolName, ts: timeStr, via: `Opened your application form (${sourceLabel})`, headline: "Someone opened your application form" };
+      const r = await L.sendTrialViewAlert({ ..._args, phone: notifyNum });
+      for (const c of _copies) L.sendTrialViewAlert({ ..._args, phone: c }).catch(() => {});
       if (r) {
         _report(r === true ? { ok: true, channel: "Activate buttons" } : r);
         console.log(`[SCHOOL APPLY NOTIFY] locked → ${notifyNum} (${school.schoolName})`);
         return;
       }
     }
-    await sendButtons(notifyNum, {
+    const _card = {
       text:
         `📝 *Someone opened your Application Form!*\n\n` +
         `🏫 ${school.schoolName}\n` +
@@ -295,7 +300,9 @@ export async function notifySchoolApplyLinkOpened({ school, visitorPhone, source
         (visitorPhone ? `📞 Visitor: *${_shownVisitor}*\n` : "") +
         `\n_They may be interested in enrolling. Follow up if no application arrives._`,
       buttons: [{ id: "school_my_profile", title: "🏫 My School" }]
-    });
+    };
+    await sendButtons(notifyNum, _card);
+    for (const c of _copies) sendButtons(c, _card).catch(() => {});
     _report({ ok: true, channel: "buttons card (arrives only inside 24h)" });
     console.log(`[SCHOOL APPLY NOTIFY] → ${notifyNum} (${school.schoolName}, visitor: ${visitorPhone})`);
   } catch (err) {

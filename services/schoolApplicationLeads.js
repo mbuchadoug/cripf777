@@ -652,6 +652,20 @@ const _cardButtons = (lead, school = null) => [
 // ZQ_SCHOOL_DELIVERY_REPORT=0 turns the extra enquiry / application reports off
 // (profile views keep their one admin alert either way).
 // ═════════════════════════════════════════════════════════════════════════════
+// Admins get their OWN COPY of exactly what the school got (same template /
+// buttons / masking) on every admin number that isn't already one of the
+// school's numbers. ZQ_ADMIN_SCHOOL_COPY=0 turns the copies off.
+export function adminCopyOn() {
+  return !/^(0|false|off|no)$/i.test(String(process.env.ZQ_ADMIN_SCHOOL_COPY ?? "1").trim());
+}
+export async function adminCopyPhones(schoolPhones = []) {
+  if (!adminCopyOn()) return [];
+  let list = [];
+  try { const A = await import("./adminActivity.js"); list = typeof A.adminAlertPhones === "function" ? A.adminAlertPhones() : []; } catch (_) {}
+  if (!list.length) list = ["263771446827", "263789901058"];
+  const mine = new Set((schoolPhones || []).map(normZw));
+  return [...new Set(list.map(normZw))].filter(p => p && p.length >= 11 && !mine.has(p));
+}
 export function reportDeliveryOn() {
   return !/^(0|false|off|no)$/i.test(String(process.env.ZQ_SCHOOL_DELIVERY_REPORT ?? "1").trim());
 }
@@ -691,23 +705,18 @@ export async function reportSchoolDelivery({ school, event = "Alert", label = ""
     const pOk = pNo.length >= 11;
     const parentLine = pOk ? displayZw(pNo) + (parentName ? ` (${parentName})` : "")
                      : (String(parent || parentName || "").trim() || "no number given");
-    const status = why
-      ? `🔒 ${LOCK_LABEL[why] || why.toUpperCase()} · school saw ${parentShown || "a masked number"} + 🔓 Activate $${UNLOCK_PRICE}`
-      : `✅ PAID/ACTIVE · school saw the full number`;
-    const lines = [];
-    for (const r of results || []) {
-      if (!r || !r.phone) continue;
-      if (r.channel === "email") { lines.push(`📧 ${r.phone}: email ✅`); continue; }
-      const adm = await _isAdmin(r.phone);
-      lines.push(`${displayZw(r.phone)}${adm ? " (admin no.)" : ""}: ${r.ok ? "✅ " + (r.channel || "sent") : "❌ " + String(r.error || "failed").slice(0, 90)}`);
-    }
+    // Short, like the original admin alert: "Milton Park, Harare" (+ a lock tag).
+    // The admins see HOW the school got it from their own copy of the school's
+    // message (sendAdminCopies) - not from a long report.
+    const SHORT = { trial: "trial", inactive: "not active (unpaid)", expired: "subscription expired" };
     const place = [school.suburb, school.city].filter(Boolean).join(", ");
-    // Most useful first: outside the admin's 24h window the template shows ~300 characters
+    const noBtn = (results || []).find(r => r && r.channel !== "email" && (!r.ok || /no button|plain text/i.test(r.channel || "")));
     const detail = [
-      status,
-      lines.length ? `School got → ${lines.join(" | ")}` : "School got → no school numbers to alert",
-      pOk ? (parentName ? `Parent: ${parentName}` : "") : `Parent: ${parentLine}`,
-      extra, place
+      place || school.schoolName,
+      why ? `🔒 ${SHORT[why] || why} - school sees ${parentShown || "a masked number"} + Activate` : "",
+      pOk ? (parentName ? `Parent: ${parentName}` : "") : (parentLine && parentLine !== "no number given" ? `Parent: ${parentLine}` : ""),
+      extra,
+      noBtn ? `⚠️ ${displayZw(noBtn.phone)} got it WITHOUT a button${noBtn.error ? " (" + String(noBtn.error).replace(/\s+/g, " ").slice(0, 110) + ")" : ""}` : ""
     ].filter(Boolean).join(" · ");
     const { adminActivity } = await import("./adminActivity.js");
     return await adminActivity({
@@ -815,6 +824,10 @@ export async function notifySchoolOfApplication(leadId) {
   const phones = schoolNotifyPhones(school, lead.branchId);
   const results = [];
   for (const phone of phones) results.push({ phone, ...(await _notifyLeadToPhone(lead, school, phone)) });
+  // Admins: the same alert the school got (not recorded as a school number)
+  for (const ap of await adminCopyPhones(phones)) {
+    _notifyLeadToPhone(lead, school, ap).catch(e => console.warn("[SCHOOL LEAD] admin copy:", e.message));
+  }
 
   // Email: full application details only when the school can open it
   try {
@@ -901,7 +914,9 @@ export async function routeLockedEnquiry({ school, schoolPhone, schoolLabelText 
       return r.lead;
     });
     const res = await _notifyLeadToPhone(lead, school, normZw(schoolPhone));
-    await _recordNotify(lead._id, [{ phone: normZw(schoolPhone), ...res }]);
+    // An admin's copy is not a school number: don't queue cards / nudges for it
+    const _schoolNo = schoolNotifyPhones(school, lead.branchId).includes(normZw(schoolPhone));
+    if (_schoolNo || !(await _isAdmin(schoolPhone))) await _recordNotify(lead._id, [{ phone: normZw(schoolPhone), ...res }]);
     if (adminNote) _activity({
       type: "quote", kind: "school_trial_enquiry", phone: parentPhone || "",
       title: `💬 Enquiry for trial school ${school.schoolName}`,
@@ -1651,7 +1666,7 @@ export async function sendTrialViewAlert({ school, phone, parentShown = "A paren
     }
     catch (e) { console.warn(`[SCHOOL VIEW] ${VIEW_TEMPLATE}: ${_errText(e)}`); }
   }
-  noteActivateNudge(to, school._id).catch(() => {});
+  if (schoolNotifyPhones(school).includes(to) || !(await _isAdmin(to))) noteActivateNudge(to, school._id).catch(() => {});
   return false;
 }
 
