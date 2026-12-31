@@ -67,6 +67,7 @@ import { registerReviewsAdminRoutes } from "./reviewsAdmin.js";
 import { registerSchoolApplicationsAdminRoutes } from "./schoolApplicationsAdmin.js";
 import { registerAssuredAdminRoutes } from "./assuredAdmin.js";
 import { registerTruckAdminRoutes } from "./truckAdmin.js";
+import { registerPartnerJobsAdminRoutes } from "./partnerJobsAdmin.js";   // 🚚 Trucks / 🏍️ Bikers Job Desks
 import { registerZqInboxAdminRoutes } from "./zqInboxAdmin.js";   // 💬 Inbox (questions + replies)
 import { registerZqAlertTemplatesAdminRoutes } from "./zqAlertTemplatesAdmin.js";   // 📨 Alert Templates
 import {
@@ -7560,6 +7561,8 @@ router.get("/search-logs/contact/:phone", requireSupplierAdmin, async (req, res)
           <h3>📱 Contact Search Flow: ${esc(phone)}</h3>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
           <a class="btn btn-blue btn-sm" href="/zq-admin/inbox/${esc(phone)}">💬 Reply in Inbox</a>
+          <a class="btn btn-gray btn-sm" href="/zq-admin/partner-desk/new?kind=truck&src=sl:${esc(phone)}">🚚 Send to Trucks desk</a>
+          <a class="btn btn-gray btn-sm" href="/zq-admin/partner-desk/new?kind=biker&src=sl:${esc(phone)}">🏍️ Send to Bikers desk</a>
           <a class="btn btn-green btn-sm" href="https://wa.me/${esc(phone)}" target="_blank">
             Open WhatsApp
           </a>
@@ -18371,6 +18374,7 @@ registerSchoolApplicationsAdminRoutes(router, { requireSupplierAdmin, layout, es
 registerAssuredAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 // ── Truck / van owners (routes/truckAdmin.js) ────────────────────────────────
 registerTruckAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
+registerPartnerJobsAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat });
 registerZqAlertTemplatesAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge });   // 📨 /zq-admin/alert-templates
 console.log("[SUPPLIER ADMIN] loaded: 💬 Inbox + 🛡️ Verify + requests-only (v2026-12-25)");

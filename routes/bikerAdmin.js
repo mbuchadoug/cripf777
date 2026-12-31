@@ -51,6 +51,7 @@ export function registerBikerAdminRoutes(router, { requireSupplierAdmin, layout,
   <a class="btn btn-sm ${active === "newbiker" ? "btn-blue" : "btn-gray"}" href="/zq-admin/bikers/new">➕ Register Rider</a>
   <a class="btn btn-sm ${active === "jobs" ? "btn-blue" : "btn-gray"}" href="/zq-admin/biker-jobs">📦 Deliveries</a>
   <a class="btn btn-sm ${active === "newjob" ? "btn-green" : "btn-gray"}" href="/zq-admin/biker-jobs/new">➕ New Delivery Request</a>
+  <a class="btn btn-sm btn-gray" href="/zq-admin/partner-desk?kind=biker">🏍️ Bikers Job Desk</a>
   <a class="btn btn-sm ${active === "kyc" ? "btn-blue" : "btn-gray"}" href="/zq-admin/bikers?status=kyc">🪪 ID checks</a>
   <a class="btn btn-sm ${active === "activity" ? "btn-blue" : "btn-gray"}" href="/zq-admin/bikers/activity">👁 Rider Activity</a>
   <a class="btn btn-sm ${active === "share" ? "btn-blue" : "btn-gray"}" href="/zq-admin/bikers/share">📲 Share Link</a>

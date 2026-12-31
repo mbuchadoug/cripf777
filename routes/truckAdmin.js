@@ -52,6 +52,7 @@ export function registerTruckAdminRoutes(router, { requireSupplierAdmin, layout,
   <a class="btn btn-sm ${active === "list" ? "btn-blue" : "btn-gray"}" href="/zq-admin/trucks">🚚 Trucks</a>
   <a class="btn btn-sm ${active === "pending" ? "btn-blue" : "btn-gray"}" href="/zq-admin/trucks?status=pending">⏳ To approve</a>
   <a class="btn btn-sm ${active === "new" ? "btn-green" : "btn-gray"}" href="/zq-admin/trucks/new">➕ Register Truck</a>
+  <a class="btn btn-sm btn-gray" href="/zq-admin/partner-desk?kind=truck">🚚 Trucks Job Desk</a>
   <a class="btn btn-sm btn-gray" href="/zq-admin/jobs?kind=truck">📦 Truck bookings (Jobs Desk)</a>
   <a class="btn btn-sm btn-gray" href="/zq-admin/jobs/new?kind=truck">➕ New truck booking</a>
 </div>`;

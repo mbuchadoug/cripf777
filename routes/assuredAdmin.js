@@ -298,7 +298,9 @@ ${pick0 ? `<div style="background:#ecfdf5;padding:8px 10px;border-radius:8px;mar
 ${ps.length ? `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tbody>${ps.map(prow).join("")}</tbody></table></div>` : `<div style="font-size:13px;color:#6b7280;margin-bottom:8px">Send this job to trucks, riders, plumbers, electricians… of your choice. They reply with a price or a note - to you only. The customer isn't messaged and their number stays hidden.</div>`}
 <form method="post" action="/zq-admin/quick-quote/partners" style="display:inline-block;margin:8px 6px 0 0"><input type="hidden" name="from" value="aj:${j._id}"><input type="hidden" name="customerPhone" value="${esc(j.customerPhone)}">
   <button class="btn btn-blue btn-sm">📤 ${ps.length ? "Ask more partners" : `Ask ${j.kind === "truck" ? "trucks" : j.kind === "delivery" || j.kind === "family" ? "riders" : "trades"} for prices`}</button></form>
-${pq ? `<a class="btn btn-gray btn-sm" style="margin-top:8px" href="/zq-admin/quote-desk/${pq._id}">Open on the Quote Desk (message, forward, more)</a>` : ""}`);
+${pq ? `<a class="btn btn-gray btn-sm" style="margin-top:8px" href="/zq-admin/quote-desk/${pq._id}">Open on the Quote Desk (message, forward, more)</a>` : ""}
+<div style="margin-top:8px"><a class="btn btn-gray btn-sm" href="/zq-admin/partner-desk/new?kind=truck&src=aj:${j._id}">🚚 Send to Trucks Job Desk</a> <a class="btn btn-gray btn-sm" href="/zq-admin/partner-desk/new?kind=biker&src=aj:${j._id}">🏍️ Send to Bikers Job Desk</a>
+<div style="font-size:12px;color:#6b7280;margin-top:4px">Every truck owner / rider you tick gets it - approved or not, paid or not - with 💵 Set Price; the one you choose shows here as ⭐ Picked.</div></div>`);
       }
       if (["new", "priced"].includes(j.status)) {
         actions += box(`${h(j.status === "new" ? "💲 Set the price" : "💲 Change the price")}

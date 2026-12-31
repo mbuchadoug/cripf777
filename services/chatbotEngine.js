@@ -3723,6 +3723,14 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
   // so "⭐ Reviews" taps, star ratings and typed review comments are never taken
   // as a search, a city or a menu number. Returns false for anything else.
   if (!hasImage) {
+    // ── PARTNER JOB DESKS (services/partnerJobs.js) - 💵 Set Price / ❌ Not Available
+    // taps on truck & rider job cards, the price they type, and their replies.
+    // Activate taps after a locked job are only reported to the admins (the
+    // normal truck / rider payment flow still handles them).
+    try {
+      const { handlePartnerJobMessage } = await import("./partnerJobs.js");
+      if (await handlePartnerJobMessage({ from, action })) return;
+    } catch (err) { console.error("[PARTNER JOBS INTERCEPT]", err.message); }
     try {
       const { handleReviewMessage } = await import("./reviews.js");
       if (await handleReviewMessage({ from, action })) return;

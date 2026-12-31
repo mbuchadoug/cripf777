@@ -200,6 +200,8 @@ export function registerZqInboxAdminRoutes(router, { requireSupplierAdmin, layou
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <a class="btn btn-sm btn-gray" href="/zq-admin/search-logs/contact/${esc(p)}">🔎 What they did</a>
       <a class="btn btn-sm btn-gray" href="/zq-admin/quote-desk?tab=all&q=${esc(p)}">📝 Quote Desk</a>
+      <a class="btn btn-sm btn-gray" href="/zq-admin/partner-desk/new?kind=truck&src=inbox:${esc(p)}">🚚 To Trucks desk</a>
+      <a class="btn btn-sm btn-gray" href="/zq-admin/partner-desk/new?kind=biker&src=inbox:${esc(p)}">🏍️ To Bikers desk</a>
       <form method="POST" action="/zq-admin/inbox/${esc(p)}/close" style="display:inline"><button class="btn btn-sm btn-gray">✔ Done</button></form>
     </div></div>
   <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><strong style="font-size:13px">On ZimQuote:</strong> ${chips}</div>

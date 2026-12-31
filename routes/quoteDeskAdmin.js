@@ -366,6 +366,7 @@ ${nav("new")}${flash(req)}
 ${nav("")}${flash(req)}
 <div class="panel">
   <div class="panel-head"><h3>${esc(qRef(r))} ${sb(r.status)}</h3><small class="muted">Created ${fmt(r.createdAt)} · ${esc(r.source)}</small></div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px"><a class="btn btn-sm btn-gray" href="/zq-admin/partner-desk/new?kind=truck&src=qr:${id}">🚚 Send to Trucks Job Desk</a><a class="btn btn-sm btn-gray" href="/zq-admin/partner-desk/new?kind=biker&src=qr:${id}">🏍️ Send to Bikers Job Desk</a></div>
   <dl class="detail-list">
     <dt>Customer</dt><dd>${esc(r.customerName || "")} <strong>${esc(displayPhone(r.customerPhone))}</strong> · <a class="btn-link" href="https://wa.me/${esc(r.customerPhone)}" target="_blank">WhatsApp</a> · <a class="btn-link" href="/zq-admin/quote-desk?tab=all&q=${encodeURIComponent(r.customerPhone)}">History</a>
       <br><small>${winOk ? "🟢 Inside the 24h window - messages deliver now" : "🟡 Outside the 24h window - quotations go as the PDF template (Accept / Ask / No thanks); other messages are queued and a template nudge is sent"}</small></dd>

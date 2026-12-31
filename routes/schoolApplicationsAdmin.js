@@ -412,8 +412,22 @@ ${r.kind === "enquiry" ? `📝 ${esc(r.enquiryType || "message")}${r.message ? `
                 </select>
                 <button class="btn btn-gray">Set status</button>
               </form>
-              <form method="POST" action="/zq-admin/school-applications/${r._id}/delete" style="display:inline" onsubmit="return confirm('Delete this application for good?')"><button class="btn" style="background:#fef2f2;color:#dc2626;border:1px solid #fecaca">Delete</button></form>
+              <form method="POST" action="/zq-admin/school-applications/${r._id}/delete" style="display:inline" onsubmit="return confirm('Delete this ${r.kind === "enquiry" ? "enquiry" : "application"} for good? The school is NOT told.')"><button class="btn" style="background:#fef2f2;color:#dc2626;border:1px solid #fecaca">Delete (school not told)</button></form>
             </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+              ${s?.phone ? `<a class="btn btn-sm btn-gray" href="/zq-admin/inbox/${esc(String(s.phone).replace(/\D+/g, ""))}">💬 Chat with the school</a>` : ""}
+              ${r.parentPhone ? `<a class="btn btn-sm btn-gray" href="/zq-admin/inbox/${esc(r.parentPhone)}">💬 Chat with the parent</a>` : ""}
+            </div>
+            <details style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">✏️ Edit parent number / name / message (the school is not told)</summary>
+              <form method="POST" action="/zq-admin/school-applications/${r._id}/edit" class="edit-form" style="margin-top:8px">
+                <div class="form-grid">
+                  <div class="fg"><label>Parent number</label><input name="parentPhone" value="${esc(r.parentPhone ? displayZw(r.parentPhone) : "")}" placeholder="0771234567"></div>
+                  <div class="fg"><label>Parent name</label><input name="parentName" value="${esc(r.parentName || "")}"></div>
+                  ${r.kind === "enquiry" ? `<div class="fg full"><label>Message</label><textarea name="message" rows="3">${esc(r.message || "")}</textarea></div>` : `<div class="fg"><label>Student name</label><input name="studentName" value="${esc(r.studentName || "")}"></div><div class="fg"><label>Grade</label><input name="grade" value="${esc(r.grade || "")}"></div>`}
+                </div>
+                <button class="btn btn-sm btn-blue">Save quietly</button> <small class="muted">Saved only. Use 🔔 Resend alert if you want the school to get it again.</small>
+              </form>
+            </details>
           </div>
           <div class="panel">
             <div class="panel-head"><h3>👁 What the school sees</h3>${s ? accessBadge(acc) : ""}</div>
@@ -468,6 +482,26 @@ ${r.kind === "enquiry" ? `📝 ${esc(r.enquiryType || "message")}${r.message ? `
       await SchoolOnlineApplication.updateOne({ _id: req.params.id },
         { $set: { status: st, ...(st === "contacted" ? { contactedAt: new Date() } : {}) } });
       res.redirect(withMsg(url, "ok", `Status set to ${STATUS[st][0]}.`));
+    } catch (e) { res.redirect(withMsg(url, "err", e.message)); }
+  });
+
+  // ✏️ Quiet edit (admin fixes a number / name / message) - nothing is sent to the school
+  router.post("/school-applications/:id/edit", requireSupplierAdmin, async (req, res) => {
+    const url = `/zq-admin/school-applications/${req.params.id}`;
+    try {
+      if (!isId(req.params.id)) throw new Error("Bad id");
+      const b = req.body || {};
+      const set = {};
+      if (b.parentPhone !== undefined) {
+        let d = String(b.parentPhone || "").replace(/\D+/g, "");
+        if (d.startsWith("0") && d.length === 10) d = "263" + d.slice(1);
+        if (d && d.length < 11) throw new Error("That parent number looks wrong - use 0771234567.");
+        set.parentPhone = d;
+      }
+      for (const k of ["parentName", "studentName", "grade"]) if (b[k] !== undefined) set[k] = String(b[k]).trim().slice(0, 120);
+      if (b.message !== undefined) set.message = String(b.message).trim().slice(0, 1500);
+      await SchoolOnlineApplication.updateOne({ _id: req.params.id }, { $set: set, $push: { notifyLog: { $each: [{ phone: "admin", channel: "edited", ok: true, error: "edited quietly by admin", at: new Date() }], $slice: -60 } } });
+      res.redirect(withMsg(url, "ok", "Saved - the school was not notified."));
     } catch (e) { res.redirect(withMsg(url, "err", e.message)); }
   });
 
