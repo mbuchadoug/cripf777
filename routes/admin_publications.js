@@ -83,14 +83,29 @@ async function genPdf(id){const b=event.target;b.disabled=true;b.textContent='Ge
 // ── LIST ──────────────────────────────────────────────────────────────────────
 router.get("/admin/publications", ensureAdmin, async (req, res) => {
   try {
-    await Publication.ensureSeq();
-    const pubs = await Publication.find({}).sort({ seq: 1, createdAt: 1 }).lean();
+    await Publication.ensureTextbookMeta();
+    const pubs = (await Publication.find({}).lean()).sort((a, b) => {
+      const an = a.textbookNo == null, bn = b.textbookNo == null;
+      if (an !== bn) return an ? 1 : -1;
+      if (!an && a.textbookNo !== b.textbookNo) return a.textbookNo - b.textbookNo;
+      const ac = Number.isFinite(a.chapterNo) ? a.chapterNo : 1e9, bc = Number.isFinite(b.chapterNo) ? b.chapterNo : 1e9;
+      if (ac !== bc) return ac - bc;
+      return new Date(a.createdAt) - new Date(b.createdAt);
+    });
     const counts = await PublicationPurchase.aggregate([{ $group: { _id: "$publicationId", n: { $sum: 1 } } }]);
     const sales = Object.fromEntries(counts.map((c) => [String(c._id), c.n]));
 
     const rows = pubs.map((p) => `
       <tr>
-        <td>${p.seq != null ? `No. ${String(p.seq).padStart(2, "0")}` : `<span class="muted">-</span>`}</td>
+        <td>
+          <form class="actions" method="POST" action="/admin/publications/${p._id}/textbook" style="gap:4px;align-items:center">
+            <span class="muted" style="font-size:.72rem">No.</span>
+            <input type="number" name="textbookNo" min="0" placeholder="—" value="${p.textbookNo ?? ""}" style="width:54px;padding:4px 6px;font-size:.78rem" title="Study Textbook number (blank = none)">
+            <span class="muted" style="font-size:.72rem">Ch</span>
+            <input type="number" name="chapterNo" min="0" placeholder="—" value="${p.chapterNo ?? ""}" style="width:48px;padding:4px 6px;font-size:.78rem" title="Chapter within the textbook">
+            <button class="btn btn-sm btn-ghost" type="submit" title="Save textbook no. &amp; chapter">Save</button>
+          </form>
+        </td>
         <td><strong>${esc(p.title)}</strong><br><span class="muted">/research/${esc(p.slug)}</span></td>
         <td>${esc(money(p.priceCents))}</td>
         <td><span class="pill ${p.status === "published" ? "pill-pub" : "pill-draft"}">${esc(p.status)}</span></td>
@@ -111,9 +126,9 @@ router.get("/admin/publications", ensureAdmin, async (req, res) => {
 
     const body = `
       <h1>Publications &amp; Research</h1>
-      <p class="lede">Upload research, set a price, publish, and let readers unlock the full PDF for ${esc(money(999))} (default). SCOI reports are managed separately and are unaffected.</p>
+      <p class="lede">Upload research, set a price, publish, and let readers unlock the full PDF for ${esc(money(999))} (default). The <strong>Textbook No.</strong> is the author's study-textbook number (chapters of one textbook share it); <strong>Ch</strong> orders chapters within a textbook. Leave Textbook No. blank for a publication with no study-textbook number — it lists under “Other Publications”. Both auto-fill from the series on import; edit and Save to correct. SCOI reports are separate and unaffected.</p>
       <p><a class="btn" href="/admin/publications/new">+ Upload new publication</a></p>
-      ${pubs.length ? `<table><thead><tr><th>No.</th><th>Title</th><th>Price</th><th>Status</th><th>PDF</th><th>Sales</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`
+      ${pubs.length ? `<table><thead><tr><th>Textbook&nbsp;/&nbsp;Ch</th><th>Title</th><th>Price</th><th>Status</th><th>PDF</th><th>Sales</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>`
         : `<div class="flash">No publications yet. Click <strong>Upload new publication</strong> to add your first one.</div>`}`;
     res.send(shell("Publications Admin", body));
   } catch (err) {
@@ -229,6 +244,22 @@ router.get("/admin/publications/:id", ensureAdmin, async (req, res) => {
   }
 });
 
+// ── SET TEXTBOOK NO. / CHAPTER ────────────────────────────────────────────────
+router.post("/admin/publications/:id/textbook", ensureAdmin, async (req, res) => {
+  try {
+    const parseNum = (v) => {
+      if (v == null || String(v).trim() === "") return null;
+      const n = parseInt(v, 10);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const textbookNo = parseNum(req.body?.textbookNo);
+    const chapterNo = parseNum(req.body?.chapterNo);
+    // tbResolved=true so ensureTextbookMeta won't re-parse over the admin's value.
+    await Publication.findByIdAndUpdate(req.params.id, { $set: { textbookNo, chapterNo, tbResolved: true } });
+    return res.redirect("/admin/publications");
+  } catch (err) { console.error("[admin publication textbook]", err); return res.status(500).send("Failed"); }
+});
+
 // ── SET PRICE ─────────────────────────────────────────────────────────────────
 router.post("/admin/publications/:id/price", ensureAdmin, async (req, res) => {
   try {
@@ -246,7 +277,7 @@ router.post("/admin/publications/:id/status", ensureAdmin, async (req, res) => {
     if (!pub) return res.status(404).json({ error: "Not found" });
     pub.status = pub.status === "published" ? "draft" : "published";
     await pub.save();
-    if (pub.status === "published") await Publication.ensureSeq();  // assign the next catalog number
+    if (pub.status === "published") await Publication.ensureTextbookMeta();  // resolve textbook no. + chapter
     return res.json({ success: true, status: pub.status });
   } catch (err) { console.error("[admin publication status]", err); return res.status(500).json({ error: err.message }); }
 });

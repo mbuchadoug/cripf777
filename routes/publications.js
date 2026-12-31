@@ -31,15 +31,32 @@ const money = (c) => `$${((c || 0) / 100).toFixed(2)}`;
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-// Build the displayed series label with the unique running number. Replaces any
-// existing "No. NN" in the series with the catalog seq (so repeated module
-// numbers become unique); if the series has no number, appends " · No. NN".
-function seqLabel(series, seq) {
-  const base = String(series || "CRIPFCnt - Research & Publications");
-  if (seq == null || !Number.isFinite(Number(seq))) return base;
-  const nn = String(seq).padStart(2, "0");
-  if (/No\.?\s*\d+/i.test(base)) return base.replace(/No\.?\s*0*\d+/i, `No. ${nn}`);
-  return `${base} · No. ${nn}`;
+// Build the displayed series label. Keeps the AUTHOR'S Study Textbook number
+// (textbookNo) and adds the chapter so repeats are disambiguated:
+//   "Study Textbook No. 06 — The Individual… · Ch 2"
+// A publication with no textbook number is shown exactly as uploaded (no invented
+// number). textbookNo/chapterNo come from the Publication; the series carries the
+// theme wording.
+function tbLabel(pub) {
+  const base = String(pub.series || "CRIPFCnt - Research & Publications");
+  const tb = pub.textbookNo;
+  if (tb == null || !Number.isFinite(Number(tb))) return base;  // no invented number
+  const nn = String(tb).padStart(2, "0");
+  let label = /No\.?\s*\d+/i.test(base) ? base.replace(/No\.?\s*0*\d+/i, `No. ${nn}`) : `Study Textbook No. ${nn} — ${base}`;
+  if (Number.isFinite(Number(pub.chapterNo))) label += ` · Ch ${pub.chapterNo}`;
+  return label;
+}
+
+// Order: numbered textbooks first (by textbook, then chapter, then upload order),
+// then the un-numbered publications (upload order) in their own group at the end.
+function tbSort(a, b) {
+  const an = a.textbookNo == null, bn = b.textbookNo == null;
+  if (an !== bn) return an ? 1 : -1;
+  if (!an && a.textbookNo !== b.textbookNo) return a.textbookNo - b.textbookNo;
+  const ac = Number.isFinite(a.chapterNo) ? a.chapterNo : 1e9;
+  const bc = Number.isFinite(b.chapterNo) ? b.chapterNo : 1e9;
+  if (ac !== bc) return ac - bc;
+  return new Date(a.createdAt) - new Date(b.createdAt);
 }
 
 // ── Shared page shell (self-contained - no layout/partial dependency) ─────────
@@ -146,12 +163,13 @@ async function hasPurchased(userId, publicationId) {
 // ── PUBLIC LISTING ────────────────────────────────────────────────────────────
 router.get("/research", async (req, res) => {
   try {
-    await Publication.ensureSeq();
-    const pubs = await Publication.find({ status: "published" }).sort({ seq: 1, createdAt: 1 }).lean();
-    const cards = pubs.map((p) => `
+    await Publication.ensureTextbookMeta();
+    const pubs = (await Publication.find({ status: "published" }).lean()).sort(tbSort);
+
+    const cardFor = (p) => `
       <article class="card">
         <a class="card-top" href="/research/${esc(p.slug)}">
-          <div class="card-eyebrow">${esc(seqLabel(p.series, p.seq))}</div>
+          <div class="card-eyebrow">${esc(tbLabel(p))}</div>
           <h3 class="card-title">${esc(p.title)}</h3>
           ${p.subtitle ? `<div class="card-sub">${esc(p.subtitle)}</div>` : ""}
           ${p.sourceChannel ? `<span class="card-chan">Assessed by ${esc(p.sourceChannel)}</span>` : ""}
@@ -163,7 +181,14 @@ router.get("/research", async (req, res) => {
             <a class="btn" href="/research/${esc(p.slug)}">Read preview →</a>
           </div>
         </div>
-      </article>`).join("");
+      </article>`;
+
+    // Split into numbered textbooks + un-numbered "Other" group.
+    const numbered = pubs.filter((p) => p.textbookNo != null);
+    const other = pubs.filter((p) => p.textbookNo == null);
+    const grpHead = (t) => `<h2 style="grid-column:1/-1;font-family:var(--serif);font-size:1.4rem;color:var(--navy-dark);margin:12px 0 0;">${esc(t)}</h2>`;
+    const cards = numbered.map(cardFor).join("")
+      + (other.length ? grpHead("Other Publications") + other.map(cardFor).join("") : "");
     const body = `
       <section class="hero"><div class="hero-in">
         <div class="label">Research &amp; Publications</div>
@@ -185,10 +210,11 @@ router.get("/research", async (req, res) => {
 router.get("/api/research/featured", async (req, res) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 6, 24);
-    await Publication.ensureSeq();
-    const pubs = await Publication.find({ status: "published" }).sort({ seq: 1, createdAt: 1 }).limit(limit).lean();
+    await Publication.ensureTextbookMeta();
+    const pubs = (await Publication.find({ status: "published" }).lean()).sort(tbSort).slice(0, limit);
     res.json(pubs.map((p) => ({
-      slug: p.slug, title: p.title, subtitle: p.subtitle || null, seq: p.seq ?? null, series: seqLabel(p.series, p.seq),
+      slug: p.slug, title: p.title, subtitle: p.subtitle || null,
+      textbookNo: p.textbookNo ?? null, chapterNo: p.chapterNo ?? null, series: tbLabel(p),
       abstract: p.abstract || null, keywords: p.keywords || [],
       price: (p.priceCents || 0) / 100, priceDisplay: money(p.priceCents),
       url: `/research/${p.slug}`
@@ -210,7 +236,7 @@ router.get("/research/mine", ensureAuth, async (req, res) => {
       const p = byId[String(pur.publicationId)];
       if (!p) return "";
       return `<article class="card"><a class="card-top" href="/research/${esc(p.slug)}/read">
-        <div class="card-eyebrow">${esc(seqLabel(p.series, p.seq))}</div>
+        <div class="card-eyebrow">${esc(tbLabel(p))}</div>
         <h3 class="card-title">${esc(p.title)}</h3>
         ${p.subtitle ? `<div class="card-sub">${esc(p.subtitle)}</div>` : ""}</a>
         <div class="card-body"><div class="card-foot" style="border-top:none;padding-top:0;">
@@ -243,7 +269,7 @@ router.get("/research/:slug", async (req, res) => {
 
     const owned = req.user ? await hasPurchased(req.user._id, pub._id) : false;
     const previewSource = pub.previewRaw || pub.raw || {};
-    const previewHtml = publicationCompleteHtml(previewSource, { mode: "preview", sourceChannel: pub.sourceChannel, seriesOverride: seqLabel(pub.series, pub.seq) });
+    const previewHtml = publicationCompleteHtml(previewSource, { mode: "preview", sourceChannel: pub.sourceChannel, seriesOverride: tbLabel(pub) });
 
     const cta = owned
       ? `<div class="cta">
@@ -376,7 +402,7 @@ router.get("/research/:slug/read", ensureAuth, async (req, res) => {
 
     if (!owned) return res.redirect(`/research/${pub.slug}`);
 
-    const fullHtml = publicationCompleteHtml(pub.raw || pub.previewRaw || {}, { mode: "full", sourceChannel: pub.sourceChannel, seriesOverride: seqLabel(pub.series, pub.seq) });
+    const fullHtml = publicationCompleteHtml(pub.raw || pub.previewRaw || {}, { mode: "full", sourceChannel: pub.sourceChannel, seriesOverride: tbLabel(pub) });
     const bar = `<div class="cta">
         <div class="eyebrow">Unlocked</div>
         <div style="font-family:var(--serif);font-size:1.4rem;font-weight:700;color:var(--navy-dark)">Full research</div>

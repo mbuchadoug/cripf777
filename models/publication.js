@@ -49,6 +49,17 @@ const PublicationSchema = new mongoose.Schema({
   // publication gets the next number when it is published. Admin can override it.
   seq: { type: Number, index: true, default: null },
 
+  // ── Study Textbook numbering (the AUTHOR'S module number — NOT the catalog seq) ──
+  // textbookNo: the "Study Textbook No. X" the author gave the publication, parsed
+  //   from `series` on import; several chapters legitimately share one number;
+  //   null when the publication has no study-textbook number at all.
+  // chapterNo: the chapter/part within that textbook, auto-assigned in upload order
+  //   so repeats show as "No. 06 · Ch 1", "· Ch 2". Both are admin-editable.
+  // tbResolved: internal flag — true once textbookNo has been parsed from series.
+  textbookNo: { type: Number, default: null, index: true },
+  chapterNo:  { type: Number, default: null },
+  tbResolved: { type: Boolean, default: false },
+
   // ── Generated artifacts ─────────────────────────────────────────────────────
   pdfUrl:        String,   // full report PDF (served from /docs/publications/…)
   previewPdfUrl: String,   // optional preview PDF
@@ -81,6 +92,41 @@ PublicationSchema.statics.ensureSeq = async function () {
   let n = (top && Number.isFinite(top.seq)) ? top.seq : 0;
   for (const d of missing) { n += 1; await this.updateOne({ _id: d._id }, { $set: { seq: n } }); }
   return missing.length;
+};
+
+// Parse a "Study Textbook No. 06" style number out of a series string.
+export function parseTextbookNo(series) {
+  const m = String(series || "").match(/No\.?\s*0*(\d+)/i);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+// ── ensureTextbookMeta() ──────────────────────────────────────────────────────
+// (1) Resolves each publication's textbookNo from its series (once), and
+// (2) auto-assigns a chapterNo within each textbook, in upload order, so chapters
+// of the same textbook are disambiguated ("No. 06 · Ch 1", "· Ch 2"). Idempotent
+// and cheap — it only fills values that are still missing, so admin edits stick.
+PublicationSchema.statics.ensureTextbookMeta = async function () {
+  // 1. Resolve textbookNo from series for anything not yet resolved.
+  const unresolved = await this.find({
+    $or: [{ tbResolved: { $exists: false } }, { tbResolved: false }]
+  }).select("_id series").lean();
+  for (const d of unresolved) {
+    await this.updateOne({ _id: d._id }, { $set: { textbookNo: parseTextbookNo(d.series), tbResolved: true } });
+  }
+
+  // 2. Assign chapter numbers within each textbook (published, upload order),
+  //    continuing after any chapter already set in that textbook.
+  const numbered = await this.find({ status: "published", textbookNo: { $ne: null } })
+    .sort({ createdAt: 1, _id: 1 }).select("_id textbookNo chapterNo").lean();
+  const maxByTb = {};
+  for (const d of numbered) if (Number.isFinite(d.chapterNo)) maxByTb[d.textbookNo] = Math.max(maxByTb[d.textbookNo] || 0, d.chapterNo);
+  for (const d of numbered) {
+    if (!Number.isFinite(d.chapterNo)) {
+      const next = (maxByTb[d.textbookNo] || 0) + 1;
+      maxByTb[d.textbookNo] = next;
+      await this.updateOne({ _id: d._id }, { $set: { chapterNo: next } });
+    }
+  }
 };
 
 // Convenience: display price in dollars
