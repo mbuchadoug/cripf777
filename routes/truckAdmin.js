@@ -18,12 +18,76 @@
 // Customer truck BOOKINGS live on the ✅ Jobs Desk (kind "truck").
 // ═════════════════════════════════════════════════════════════════════════════
 import fs from "fs";
+import path from "path";
+import crypto from "crypto";
+import multer from "multer";
 import TruckOwner from "../models/truckOwner.js";
 import AssuredJob from "../models/assuredJob.js";
 import { VEHICLES, vehicleBy, vehicleLabel, TRUCK_PLANS } from "../services/truckTypes.js";
 import {
-  reviewOwner, markCashPaid, requestPayment, messageOwner, adminCreateOwner, truckFilePath, isPaid, truckReady, ownerVehicle
+  reviewOwner, markCashPaid, requestPayment, messageOwner, adminCreateOwner, truckFilePath, isPaid, truckReady, ownerVehicle, TRUCK_DIR
 } from "../services/truckOwners.js";
+
+// ── Photos uploaded by admin (same private folder + file list as WhatsApp photos) ─
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 16 * 1024 * 1024, files: 10 } });
+const PHOTO_EXT = { "image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf" };
+const withFiles = (fields) => (req, res, next) => upload.fields(fields)(req, res, (err) => {
+  if (!err) return next();
+  const back = req.params.id ? `/zq-admin/trucks/${req.params.id}` : "/zq-admin/trucks/new";
+  res.redirect(`${back}?error=${encodeURIComponent(err.code === "LIMIT_FILE_SIZE" ? "A photo is larger than 16 MB." : err.message)}`);
+});
+/** Save uploaded photos to the owner → number saved. kind: truck | id | extra */
+async function savePhotos(ownerId, list = [], kind = "truck") {
+  const o = await TruckOwner.findById(ownerId).lean();
+  if (!o) throw new Error("Truck owner not found");
+  const files = [];
+  for (const f of (list || []).filter(x => x?.buffer?.length)) {
+    const ext = PHOTO_EXT[String(f.mimetype || "").toLowerCase()];
+    if (!ext) throw new Error(`${f.originalname || "File"}: send a JPG, PNG or WEBP photo (or a PDF of the ID).`);
+    const name = `trk-${String(o.phone).replace(/\D+/g, "").slice(-6)}-${kind}-${Date.now().toString(36)}${crypto.randomBytes(2).toString("hex")}.${ext}`;
+    await fs.promises.mkdir(TRUCK_DIR, { recursive: true });
+    await fs.promises.writeFile(path.join(TRUCK_DIR, name), f.buffer);
+    files.push({ kind, name, mime: String(f.mimetype).toLowerCase(), size: f.buffer.length, at: new Date() });
+  }
+  if (!files.length) return 0;
+  const up = await TruckOwner.findOneAndUpdate({ _id: o._id }, { $push: { files: { $each: files } } }, { new: true }).lean();
+  const hasT = (up.files || []).some(f => f.kind === "truck"), hasI = (up.files || []).some(f => f.kind === "id");
+  if (hasT && hasI && ["draft", "rejected"].includes(up.status)) await TruckOwner.updateOne({ _id: o._id }, { $set: { status: "pending", rejectReason: "" } });
+  return files.length;
+}
+// What the owner can be sent from the web (works outside 24 h too: button template)
+const SEND_WHAT = {
+  activate: "💳 Activate / pay card",
+  photos:   "📸 Ask for truck photo + ID",
+  menu:     "🚚 My Truck menu",
+  welcome:  "👋 Welcome (with the right button)"
+};
+async function sendToOwner(id, what) {
+  const o = await TruckOwner.findById(id).lean();
+  if (!o) throw new Error("Truck owner not found");
+  const { notifyAny } = await import("../services/assuredDesk.js");
+  const B = (i, t) => ({ id: i, title: t });
+  const first = String(o.name || "").split(/\s+/)[0] || "there";
+  const hasT = (o.files || []).some(f => f.kind === "truck"), hasI = (o.files || []).some(f => f.kind === "id");
+  if (what === "activate") return requestPayment(id);
+  if (what === "photos") return notifyAny(o.phone, {
+    text: `📸 *ZimQuote Trucks*\n\nPlease send a clear photo of your truck with the number plate *${o.regNumber || ""}* showing, and a photo of your National ID. Tap below to start.`,
+    buttons: [B("trk_photos", "📸 Send Photos"), B("trk_menu", "🚚 My Truck")], ref: "ZimQuote Trucks",
+    line: `Please send your truck photo (plate ${o.regNumber || "showing"}) and National ID.` });
+  if (what === "menu") return notifyAny(o.phone, {
+    text: `🚚 *ZimQuote Trucks*\n\nTap below to open your truck listing.`, buttons: [B("trk_menu", "🚚 My Truck")], ref: "ZimQuote Trucks",
+    line: `Open your ZimQuote truck listing: ${o.regNumber || ""}` });
+  // welcome
+  const next = !hasT || !hasI ? "photos" : !isPaid(o) ? "pay" : "";
+  const text = `🚚 *Welcome to ZimQuote Trucks, ${first}!*\n\nWe've listed your truck *${o.regNumber || ""}* (${ownerVehicle(o)}, ${o.city || ""}).\n\n` +
+    (next === "photos" ? "Next: send a photo of the truck with the plate showing, and your National ID." :
+     next === "pay" ? `Next: activate your listing (${money(TRUCK_PLANS.monthly.price)}/month or ${money(TRUCK_PLANS.annual.price)}/year) to start getting jobs.` :
+     o.status === "approved" ? "You're ready ✅ - ZimQuote sends you jobs here on WhatsApp." : "⏳ We're checking your details - we'll message you when you're approved.");
+  const buttons = next === "photos" ? [B("trk_photos", "📸 Send Photos"), !isPaid(o) && B("trk_pay", "💳 Activate"), B("trk_menu", "🚚 My Truck")]
+    : next === "pay" ? [B("trk_pay", "💳 Activate"), B("trk_menu", "🚚 My Truck")] : [B("trk_menu", "🚚 My Truck")];
+  return notifyAny(o.phone, { text, buttons: buttons.filter(Boolean), ref: "ZimQuote Trucks",
+    line: `Your truck ${o.regNumber || ""} is listed on ZimQuote. ${next === "photos" ? "Send your truck photo and ID." : next === "pay" ? "Activate your listing to get jobs." : ""}`.trim() });
+}
 
 const isId = (s) => /^[a-f0-9]{24}$/i.test(String(s || ""));
 const local = (p) => { const d = String(p || "").replace(/\D+/g, ""); return d.startsWith("263") ? "0" + d.slice(3) : d; };
@@ -135,8 +199,8 @@ ${subNav(status === "pending" ? "pending" : "list")}${flash(req)}
 ${subNav("new")}${flash(req)}
 <div class="panel edit-form" style="max-width:720px">
   <h3>🚚 Register a truck</h3>
-  <p class="muted" style="margin-bottom:14px">For owners who call or walk in. They can send the truck photo and ID on WhatsApp later (type <code>my truck</code>), then you approve. Photos they already sent in the 💬 Inbox can be filed from the Inbox (📁 File this photo as…).</p>
-  <form method="POST" action="/zq-admin/trucks/new">
+  <p class="muted" style="margin-bottom:14px">For owners who call or walk in. Add their photos here if you have them - or they send them on WhatsApp later (📸 Send Photos). Photos already in the 💬 Inbox can be filed from the Inbox (📁 File this photo as…).</p>
+  <form method="POST" action="/zq-admin/trucks/new" enctype="multipart/form-data">
     <div class="form-grid">
       <div class="fg"><label>Full name (as on ID) *</label><input name="name" required placeholder="Tafara Moyo"></div>
       <div class="fg"><label>WhatsApp number *</label><input name="phone" required placeholder="0772 123 456" value="${esc(String(req.query.phone || "").replace(/[^\d+ ]/g, "").slice(0, 16))}"></div>
@@ -145,14 +209,59 @@ ${subNav("new")}${flash(req)}
       <div class="fg"><label>Number plate *</label><input name="regNumber" required placeholder="AEX 1234" style="text-transform:uppercase"></div>
       <div class="fg"><label>Make / model</label><input name="makeModel" placeholder="Isuzu NPR"></div>
     </div>
+    <h4 style="margin:14px 0 6px">📸 Photos <small class="muted" style="font-weight:400">(optional - private, customers never see them)</small></h4>
+    <div class="form-grid">
+      <div class="fg"><label>🚚 Truck with the number plate (one or more)</label><input type="file" name="truckPhotos" multiple accept="image/jpeg,image/png,image/webp"></div>
+      <div class="fg"><label>🪪 National ID</label><input type="file" name="idPhoto" accept="image/jpeg,image/png,image/webp,application/pdf"></div>
+      <div class="fg"><label>📷 Other photos (optional)</label><input type="file" name="extraPhotos" multiple accept="image/jpeg,image/png,image/webp"></div>
+    </div>
+    <h4 style="margin:14px 0 6px">✅ Status &amp; WhatsApp</h4>
+    <div class="form-grid">
+      <div class="fg"><label>Check</label><select name="approve"><option value="">Not checked yet (I approve later)</option><option value="1">✅ Approve now - I checked the ID, truck and plate</option></select></div>
+      <div class="fg"><label>Payment</label><select name="paid"><option value="">Not paid - they pay on WhatsApp (💳 Activate)</option><option value="monthly">Paid cash: 1 month (${money(TRUCK_PLANS.monthly.price)})</option><option value="annual">Paid cash: 1 year (${money(TRUCK_PLANS.annual.price)})</option></select></div>
+      <div class="fg"><label>Send them on WhatsApp</label><select name="send"><option value="welcome">👋 Welcome + the right button (Send Photos / 💳 Activate)</option><option value="">Nothing</option></select></div>
+    </div>
+    <p class="muted" style="font-size:12px;margin:4px 0 10px">Buttons arrive even if they haven't messaged the bot for 24 h (button template).</p>
     <div class="form-actions"><button class="btn btn-green">Register truck</button></div>
+  </form>
+</div>
+<div class="panel" style="max-width:720px">
+  <h3>📲 Or let them sign up themselves</h3>
+  <p class="muted" style="margin-bottom:8px">Sends the <em>🚚 List My Truck</em> button - they type their details and send photos on WhatsApp, then you approve.</p>
+  <form method="POST" action="/zq-admin/trucks/invite" class="filter-form">
+    <input name="phone" required placeholder="0772 123 456" value="${esc(String(req.query.phone || "").replace(/[^\d+ ]/g, "").slice(0, 16))}">
+    <button>📲 Send sign-up button</button>
   </form>
 </div>`));
   });
-  router.post("/trucks/new", requireSupplierAdmin, async (req, res) => {
+  router.post("/trucks/new", requireSupplierAdmin, withFiles([{ name: "truckPhotos", maxCount: 6 }, { name: "idPhoto", maxCount: 1 }, { name: "extraPhotos", maxCount: 4 }]), async (req, res) => {
+    let o = null;
     try {
-      const o = await adminCreateOwner({ ...(req.body || {}), by: by(req) });
-      go(res, `/zq-admin/trucks/${o._id}`, "success", "Truck registered. Approve it once you've seen the truck and ID.");
+      const b = req.body || {};
+      o = await adminCreateOwner({ ...b, by: by(req) });
+      const notes = ["Truck registered."];
+      const fl = req.files || {};
+      const n = (await savePhotos(o._id, fl.truckPhotos, "truck")) + (await savePhotos(o._id, fl.idPhoto, "id")) + (await savePhotos(o._id, fl.extraPhotos, "extra"));
+      if (n) notes.push(`${n} photo(s) saved.`);
+      let told = false;
+      if (b.paid === "monthly" || b.paid === "annual") { await markCashPaid(o._id, { plan: b.paid, by: by(req) }); notes.push("Payment recorded."); told = true; }
+      if (b.approve === "1") { await reviewOwner(o._id, { action: "approve", by: by(req) }); notes.push("Approved."); told = true; }
+      if (b.send === "welcome" && !told) { const via = await sendToOwner(o._id, "welcome"); notes.push(`Welcome sent (${via}).`); }
+      else if (told) notes.push("Owner told on WhatsApp.");
+      go(res, `/zq-admin/trucks/${o._id}`, "success", notes.join(" "));
+    } catch (err) {
+      if (o) return go(res, `/zq-admin/trucks/${o._id}`, "error", `Truck registered, but: ${err.message}`);
+      go(res, "/zq-admin/trucks/new", "error", err.message);
+    }
+  });
+  // 📲 Send the "List My Truck" sign-up button to a number (no listing made yet)
+  router.post("/trucks/invite", requireSupplierAdmin, async (req, res) => {
+    try {
+      const { routeTo, normPhone } = await import("../services/zqConcierge.js");
+      const p = normPhone(req.body?.phone);
+      if (!p || p.length < 11) throw new Error("Enter their WhatsApp number, e.g. 0772 123 456");
+      const how = await routeTo(p, "truck", { by: by(req) });
+      go(res, "/zq-admin/trucks/new", "success", `Sign-up button sent to ${local(p)} (${how}).`);
     } catch (err) { go(res, "/zq-admin/trucks/new", "error", err.message); }
   });
 
@@ -215,6 +324,12 @@ ${subNav("")}${flash(req)}
   <p class="muted" style="margin-bottom:10px">Approve when the name on the ID matches <strong>${esc(o.name || "-")}</strong> and the plate <strong>${esc(o.regNumber || "-")}</strong> is visible on the truck photo. Photos are private - customers never see them.
   ${!hasT || !hasI ? `<br>⚠️ Still missing: ${[!hasT && "truck photo", !hasI && "National ID"].filter(Boolean).join(" + ")}` : ""}</p>
   <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:14px">${pics}</div>
+  <form method="POST" action="/zq-admin/trucks/${id}/photos" enctype="multipart/form-data" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#f0f9ff;padding:10px;border-radius:10px;margin-bottom:12px">
+    <strong style="font-size:13px">📸 Add photos:</strong>
+    <select name="kind"><option value="truck">🚚 Truck with plate</option><option value="id">🪪 National ID</option><option value="extra">📷 Extra</option></select>
+    <input type="file" name="photos" multiple required accept="image/jpeg,image/png,image/webp,application/pdf">
+    <button class="btn btn-sm btn-blue">Upload</button>
+  </form>
   ${o.status !== "approved" ? review("approve", "✅ Approve", "btn-green", "", hasT && hasI ? "" : "Some photos are missing. Approve anyway?") : ""}
   ${o.status !== "suspended" ? review("suspend", "⛔ Suspend", "btn-red", "", "Suspend this truck? They stop getting jobs.") : review("reset", "↩️ Unsuspend", "btn-gray")}
   ${o.status === "approved" ? review("reset", "Remove approval", "btn-gray", "", "Remove approval?") : ""}
@@ -235,7 +350,7 @@ ${subNav("")}${flash(req)}
   <div class="panel">
     <h3>💳 Plan</h3>
     <p style="margin-bottom:10px">${isPaid(o) ? `Paid until <strong>${day(o.paidUntil)}</strong> (${esc(o.plan || "")})` : "Not paid."} · ${money(TRUCK_PLANS.monthly.price)}/month or ${money(TRUCK_PLANS.annual.price)}/year.</p>
-    <form method="POST" action="/zq-admin/trucks/${id}/payreq" style="display:inline-block;margin:0 6px 6px 0"><button class="btn btn-sm btn-blue">📲 Send Activate / pay card</button></form>
+    <form method="POST" action="/zq-admin/trucks/${id}/payreq" style="display:inline-block;margin:0 6px 6px 0"><button class="btn btn-sm btn-blue">📲 Send 💳 Activate button</button></form>
     <form method="POST" action="/zq-admin/trucks/${id}/paid" class="filter-form" style="margin-top:6px" onsubmit="return confirm('Record a cash / bank payment?')">
       <select name="plan"><option value="monthly">Paid cash: +1 month (${money(TRUCK_PLANS.monthly.price)})</option><option value="annual">Paid cash: +1 year (${money(TRUCK_PLANS.annual.price)})</option></select>
       <button>Record payment</button>
@@ -245,8 +360,9 @@ ${subNav("")}${flash(req)}
   <div>
     <div class="panel">
       <h3>💬 Message owner <a class="btn btn-sm btn-blue" style="float:right" href="/zq-admin/inbox/${esc(o.phone)}">💬 Open chat</a></h3>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${Object.entries(SEND_WHAT).map(([k, l]) => `<form method="POST" action="/zq-admin/trucks/${id}/send" style="display:inline"><input type="hidden" name="what" value="${k}"><button class="btn btn-sm btn-gray">${l}</button></form>`).join("")}</div>
       <form method="POST" action="/zq-admin/trucks/${id}/message">
-        <div class="fg full"><textarea name="text" rows="3" required placeholder="Outside 24h it goes as a one-line template update"></textarea></div>
+        <div class="fg full"><textarea name="text" rows="3" required placeholder="Your message - it arrives with a 🚚 My Truck button, even outside 24 h"></textarea></div>
         <button class="btn btn-sm btn-blue">Send WhatsApp</button>
       </form>
     </div>
@@ -300,6 +416,23 @@ ${subNav("")}${flash(req)}
   });
   act("payreq", async (req) => { const via = await requestPayment(req.params.id); return `Activate card sent (${via}).`; });
   act("message", async (req) => { const via = await messageOwner(req.params.id, req.body.text); return `Sent (${via}).`; });
+  act("send", async (req) => {
+    const what = String(req.body?.what || "");
+    if (!SEND_WHAT[what]) throw new Error("Pick what to send");
+    const via = await sendToOwner(req.params.id, what);
+    if (via === "failed") throw new Error("WhatsApp did not accept the message. Try again, or call them.");
+    return `${SEND_WHAT[what]} sent (${via}).`;
+  });
+  router.post("/trucks/:id/photos", requireSupplierAdmin, withFiles([{ name: "photos", maxCount: 10 }]), async (req, res) => {
+    const back = `/zq-admin/trucks/${req.params.id}`;
+    try {
+      if (!isId(req.params.id)) throw new Error("Bad id");
+      const kind = ["truck", "id", "extra"].includes(req.body?.kind) ? req.body.kind : "truck";
+      const n = await savePhotos(req.params.id, (req.files || {}).photos, kind);
+      if (!n) throw new Error("Choose a photo first.");
+      go(res, back, "success", `${n} photo(s) added.`);
+    } catch (err) { go(res, back, "error", err.message); }
+  });
   act("edit", async (req) => {
     const b = req.body || {};
     const set = {

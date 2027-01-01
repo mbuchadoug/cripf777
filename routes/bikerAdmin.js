@@ -15,6 +15,7 @@
 //   /biker-jobs/:id         delivery detail: timeline, prices, assign/cancel/complete/dispute
 // ═════════════════════════════════════════════════════════════════════════════
 import mongoose from "mongoose";
+import multer from "multer";
 import SupplierProfile from "../models/supplierProfile.js";
 import BikerJob from "../models/bikerJob.js";
 import { SUPPLIER_CITIES, SUPPLIER_PLANS } from "../services/supplierPlans.js";
@@ -33,6 +34,68 @@ const fmtDate = d => d ? new Date(d).toLocaleString("en-GB", { day: "numeric", m
 const qrUrl = (data, size = 220) => `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(data)}&qzone=2`;
 const STATUS_COLOR = { open: "yellow", assigned: "blue", picked_up: "purple", delivered: "teal", completed: "green", cancelled: "gray", expired: "gray" };
 const STATUS_LABEL = { open: "Open", assigned: "Assigned", picked_up: "Picked up", delivered: "Delivered", completed: "Completed", cancelled: "Cancelled", expired: "Expired" };
+// ── Photos uploaded by admin → same private store as WhatsApp ID photos
+// (rider_kyc_files in MongoDB + private/rider-kyc on disk, served by /bikers/kyc-file/:name)
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 12 * 1024 * 1024, files: 4 } });
+const withFiles = (fields) => (req, res, next) => upload.fields(fields)(req, res, (err) => {
+  if (!err) return next();
+  const back = req.params.id ? `/zq-admin/bikers/${req.params.id}` : "/zq-admin/bikers/new";
+  res.redirect(`${back}?error=${encodeURIComponent(err.code === "LIMIT_FILE_SIZE" ? "A photo is larger than 12 MB." : err.message)}`);
+});
+async function saveRiderPhoto(phone, f) {
+  if (!f?.buffer?.length) return "";
+  const mime = String(f.mimetype || "").toLowerCase();
+  if (!/^image\/(jpeg|jpg|png|webp)$/.test(mime)) throw new Error(`${f.originalname || "File"}: send a JPG, PNG or WEBP photo.`);
+  const p = normPhone(phone);
+  const fname = `kyc_${p}_${Date.now()}` + (mime.includes("png") ? ".png" : ".jpg");
+  let saved = false;
+  try { await mongoose.connection.collection("rider_kyc_files").insertOne({ _id: fname, phone: p, mime, size: f.buffer.length, data: f.buffer, createdAt: new Date(), source: "admin" }); saved = true; }
+  catch (e) { console.warn("[RIDER ADMIN] photo DB save:", e.message); }
+  try {
+    const path = (await import("path")).default, fs = (await import("fs")).default;
+    const dir = path.join(process.cwd(), "private", "rider-kyc");
+    fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, fname), f.buffer); saved = true;
+  } catch (e) { console.warn("[RIDER ADMIN] photo disk save:", e.message); }
+  if (!saved) throw new Error("Could not save the photo on the server. Try again.");
+  await new Promise(r => setTimeout(r, 2));   // unique file names for two photos in one go
+  return `/zq-admin/bikers/kyc-file/${fname.replace(/\.(jpg|png)$/, "")}`;
+}
+// WhatsApp the rider with buttons - arrives outside 24 h too (button template)
+const SEND_RIDER = {
+  activate: "💳 Activate / pay button",
+  photos:   "🪪 Ask for ID + bike photo",
+  menu:     "🏍️ Rider Menu",
+  welcome:  "👋 Welcome (with the right button)"
+};
+async function sendToRider(r, what, extraText = "") {
+  const { notifyAny } = await import("../services/assuredDesk.js");
+  const B = (id, title) => ({ id, title });
+  const first = String(r.riderLegalName || r.businessName || "").replace(/\s*\(Rider\)$/i, "").split(/\s+/)[0] || "there";
+  const k = r.riderKyc || {};
+  const approved = k.status === "approved" || !!r.bike?.verifiedAt;
+  const hasPhotos = !!(k.idPhotoUrl && (k.selfieUrl || r.bike?.photoUrl));
+  const menu = B("biker_menu", "🏍️ Rider Menu");
+  let text, buttons, line;
+  if (what === "activate") {
+    text = `🏍️ *ZimQuote Riders*\n\nActivate your rider account ($${SUPPLIER_PLANS.basic.monthly.price}/month) to start getting delivery jobs. Tap *Activate* to pay with EcoCash.`;
+    buttons = [B("biker_activate", "💳 Activate"), menu]; line = `Activate your ZimQuote rider account ($${SUPPLIER_PLANS.basic.monthly.price}/month) to get delivery jobs.`;
+  } else if (what === "photos") {
+    text = `🪪 *ZimQuote Riders - ID check*\n\nPlease send 2 photos: your National ID, and you with your bike (plate showing). Tap below to start - takes 1 minute.`;
+    buttons = [B("biker_photo", "🪪 Verify my ID"), menu]; line = "Please send your National ID and a photo of you with your bike so we can approve you.";
+  } else if (what === "menu") {
+    text = `🏍️ *ZimQuote Riders*${extraText ? `\n\n${extraText}` : "\n\nTap below to open your Rider Menu."}`;
+    buttons = [menu]; line = extraText || "Open your ZimQuote Rider Menu.";
+  } else {
+    text = `🏍️ *Welcome to ZimQuote Riders, ${first}!*\n\n` +
+      (r.active && approved ? "Your account is *active* and your ID is approved. You'll get delivery jobs here on WhatsApp."
+        : r.active ? (hasPhotos ? "Your account is *active*. ⏳ We're checking your ID - jobs start once it's approved." : "Your account is *active*. Next: send your ID + bike photo - jobs start once it's approved.")
+        : hasPhotos || approved ? "Your profile is ready. Last step: tap *Activate* to start getting jobs."
+        : "Your profile is ready. Next: send your ID + bike photo, then *Activate* to start getting jobs.");
+    buttons = [!r.active && B("biker_activate", "💳 Activate"), !approved && !hasPhotos && B("biker_photo", "🪪 Verify my ID"), menu].filter(Boolean).slice(0, 3);
+    line = `Welcome to ZimQuote Riders. ${!r.active ? "Activate your account to get jobs." : !approved ? "Send your ID to get jobs." : "You'll get delivery jobs here."}`;
+  }
+  return notifyAny(normPhone(r.phone), { text, buttons, ref: "ZimQuote Riders", line });
+}
 const cities = () => (SUPPLIER_CITIES && SUPPLIER_CITIES.length ? SUPPLIER_CITIES : ["Harare", "Bulawayo", "Mutare", "Gweru", "Masvingo", "Chitungwiza"]);
 
 export function registerBikerAdminRoutes(router, { requireSupplierAdmin, layout, esc, badge, stat }) {
@@ -248,20 +311,28 @@ ${SHARE_CITIES.map(card).join("")}
 ${subNav("newbiker")}${flash(req)}
 <div class="panel edit-form" style="max-width:760px">
   <h3>🏍️ Register a rider</h3>
-  <p class="muted" style="margin-bottom:14px">For riders who sign up by phone or walk in. They can then use the Rider Menu on WhatsApp straight away (type <code>hi</code>).</p>
-  <form method="POST" action="/zq-admin/bikers/new">
+  <p class="muted" style="margin-bottom:14px">For riders who sign up by phone or walk in. Add their photos here if you have them - or they send them on WhatsApp later (🪪 Verify my ID).</p>
+  <form method="POST" action="/zq-admin/bikers/new" enctype="multipart/form-data">
     <div class="form-grid">
       <div class="fg"><label>Full legal name (as on ID) *</label><input name="name" required placeholder="Tapiwa Moyo"></div>
       <div class="fg"><label>Rider name customers see</label><input name="displayName" maxlength="20" placeholder="blank = first name, or e.g. Speedy T"></div>
-      <div class="fg"><label>WhatsApp number *</label><input name="phone" required placeholder="0772 123 456"></div>
+      <div class="fg"><label>WhatsApp number *</label><input name="phone" required placeholder="0772 123 456" value="${esc(String(req.query.phone || "").replace(/[^\d+ ]/g, "").slice(0, 16))}"></div>
       <div class="fg"><label>City *</label><select name="city" required>${cityOptions("Harare")}</select></div>
       <div class="fg"><label>Areas covered</label><input name="areas" placeholder="CBD, Avondale, Mbare (blank = whole city)"></div>
       <div class="fg"><label>Number plate *</label><input name="plate" required placeholder="AEX 1234" style="text-transform:uppercase"></div>
       <div class="fg"><label>Bike (make / model)</label><input name="bikeModel" placeholder="Honda Ace 125"></div>
-      <div class="fg"><label>Photo URL (rider with bike)</label><input name="photoUrl" placeholder="https://..."></div>
-      <div class="fg"><label>National ID photo URL</label><input name="idPhotoUrl" placeholder="https://... (admin only)"></div>
       <div class="fg"><label>National ID number (last 4 only)</label><input name="idLast4" maxlength="4" placeholder="e.g. 47K2"></div>
     </div>
+    <h4 style="margin:14px 0 6px">📸 Photos <small class="muted" style="font-weight:400">(optional - private, customers never see them)</small></h4>
+    <div class="form-grid">
+      <div class="fg"><label>🪪 National ID</label><input type="file" name="idPhoto" accept="image/jpeg,image/png,image/webp"></div>
+      <div class="fg"><label>🏍️ Rider with the bike (plate showing)</label><input type="file" name="bikePhoto" accept="image/jpeg,image/png,image/webp"></div>
+    </div>
+    <details style="margin:0 0 10px"><summary class="muted" style="cursor:pointer;font-size:12px">…or paste photo links instead</summary>
+      <div class="form-grid" style="margin-top:6px">
+        <div class="fg"><label>Photo URL (rider with bike)</label><input name="photoUrl" placeholder="https://..."></div>
+        <div class="fg"><label>National ID photo URL</label><input name="idPhotoUrl" placeholder="https://... (admin only)"></div>
+      </div></details>
     <div style="display:flex;gap:18px;flex-wrap:wrap;margin:6px 0 14px">
       <label><input type="checkbox" name="licenceOnFile" value="true"> Licence seen</label>
       <label><input type="checkbox" name="idOnFile" value="true"> ID seen</label>
@@ -277,15 +348,34 @@ ${subNav("newbiker")}${flash(req)}
     <div class="fg full"><label>Admin note</label><textarea name="adminNote" rows="2" placeholder="e.g. Paid cash at office, referred by Blessing"></textarea></div>
     <div class="form-actions">
       <button class="btn btn-green">Register rider</button>
-      <label style="align-self:center"><input type="checkbox" name="sendWelcome" value="true" checked> Send WhatsApp welcome</label>
+      <label style="align-self:center"><input type="checkbox" name="sendWelcome" value="true" checked> Send WhatsApp welcome with the right button (💳 Activate / 🪪 Verify my ID) - arrives even outside 24 h</label>
     </div>
+  </form>
+</div>
+<div class="panel" style="max-width:760px">
+  <h3>📲 Or let them sign up themselves</h3>
+  <p class="muted" style="margin-bottom:8px">Sends the <em>🏍️ Become a Rider</em> button - they fill in their details and send photos on WhatsApp, then you approve.</p>
+  <form method="POST" action="/zq-admin/bikers/invite" class="filter-form">
+    <input name="phone" required placeholder="0772 123 456" value="${esc(String(req.query.phone || "").replace(/[^\d+ ]/g, "").slice(0, 16))}">
+    <button>📲 Send sign-up button</button>
   </form>
 </div>`));
   });
 
-  router.post("/bikers/new", requireSupplierAdmin, async (req, res) => {
+  router.post("/bikers/invite", requireSupplierAdmin, async (req, res) => {
+    try {
+      const { routeTo } = await import("../services/zqConcierge.js");
+      const p = normPhone(req.body?.phone);
+      if (!p || p.length < 11) throw new Error("Enter their WhatsApp number, e.g. 0772 123 456");
+      const how = await routeTo(p, "rider", { by: req.session?.adminUser || "admin" });
+      go(res, "/zq-admin/bikers/new", "success", `Sign-up button sent to ${p} (${how}).`);
+    } catch (err) { go(res, "/zq-admin/bikers/new", "error", err.message); }
+  });
+
+  router.post("/bikers/new", requireSupplierAdmin, withFiles([{ name: "idPhoto", maxCount: 1 }, { name: "bikePhoto", maxCount: 1 }]), async (req, res) => {
     try {
       const b = req.body || {};
+      const fl = req.files || {};
       const name = String(b.name || "").trim();
       const phone = normPhone(b.phone);
       if (name.length < 2) throw new Error("Rider name is required.");
@@ -296,6 +386,8 @@ ${subNav("newbiker")}${flash(req)}
       if (await SupplierProfile.findOne({ phone: { $in: phoneVariants(phone) }, profileType: "biker" }).lean()) {
         throw new Error(`A rider with ${phone} already exists.`);
       }
+      if (fl.idPhoto?.[0]) b.idPhotoUrl = await saveRiderPhoto(phone, fl.idPhoto[0]);
+      if (fl.bikePhoto?.[0]) b.photoUrl = await saveRiderPhoto(phone, fl.bikePhoto[0]);
       const now = new Date();
       const days = Number(b.durationDays) || 30;
       const isActive = b.setActive === "true";
@@ -347,15 +439,12 @@ ${subNav("newbiker")}${flash(req)}
       await Business.findByIdAndUpdate(biz._id, { supplierProfileId: rider._id });
       invalidateRiderCache(phone);
 
+      let sent = "";
       if (b.sendWelcome === "true") {
-        await adminMessage(phone,
-          `🏍️ *Welcome to ZimQuote Riders, ${name.split(/\s+/)[0]}!*\n\n` +
-          (isActive && b.verified === "true" ? `Your account is *active* and your ID is approved. You'll get delivery jobs here on WhatsApp.\n\n`
-            : isActive ? `Your account is *active*. Type *hi* → *🪪 Verify my ID* - jobs start once your ID is approved.\n\n`
-            : `Your profile is ready - type *hi* and tap *Activate* to start getting jobs.\n\n`) +
-          `Type *hi* any time to open your Rider Menu.`).catch(() => {});
+        const fresh = await SupplierProfile.findById(rider._id).lean();
+        sent = await sendToRider(fresh, "welcome").catch(e => { console.warn("[RIDER ADMIN] welcome:", e.message); return "failed"; });
       }
-      go(res, `/zq-admin/bikers/${rider._id}`, "success", "Rider registered.");
+      go(res, `/zq-admin/bikers/${rider._id}`, "success", `Rider registered.${fl.idPhoto?.[0] || fl.bikePhoto?.[0] ? " Photos saved." : ""}${sent ? ` Welcome ${sent === "failed" ? "NOT sent" : "sent (" + sent + ")"}.` : ""}`);
     } catch (err) {
       go(res, "/zq-admin/bikers/new", "error", err.message);
     }
@@ -536,6 +625,12 @@ ${subNav("activity")}${flash(req)}
   <h3>🪪 Identity check ${kycBadge(r)}</h3>
   <p class="muted" style="margin-bottom:10px">Jobs are only sent to riders who are <strong>paid AND approved</strong> - paying never skips this check. The ID photo and legal name are never shown to customers; customers see <strong>"${esc(publicName(r))}"</strong> before booking, then the first name <strong>${esc(String(name).split(/\s+/)[0])}</strong> + plate <strong>${esc(r.bike?.plate || "-")}</strong> after booking.</p>
   <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:12px">${img(k.idPhotoUrl, "🪪 National ID")}${img(k.selfieUrl || r.bike?.photoUrl, "📸 Rider + bike")}</div>
+  <form method="POST" action="/zq-admin/bikers/${r._id}/photos" enctype="multipart/form-data" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#f0f9ff;padding:10px;border-radius:10px;margin-bottom:12px">
+    <strong style="font-size:13px">📸 Upload:</strong>
+    <label style="font-size:13px">🪪 ID <input type="file" name="idPhoto" accept="image/jpeg,image/png,image/webp"></label>
+    <label style="font-size:13px">🏍️ Rider + bike <input type="file" name="bikePhoto" accept="image/jpeg,image/png,image/webp"></label>
+    <button class="btn btn-sm btn-blue">Upload</button>
+  </form>
   <div class="muted" style="margin-bottom:10px">Legal name typed by rider: <strong>${esc(r.riderLegalName || "-")}</strong> · Plate: <strong>${esc(r.bike?.plate || "-")}</strong>${k.submittedAt ? ` · sent ${fmtDate(k.submittedAt)}` : ""}${k.reviewedAt ? ` · reviewed ${fmtDate(k.reviewedAt)} by ${esc(k.reviewedBy || "admin")}` : ""}${k.idLast4 ? ` · ID ends …${esc(k.idLast4)}` : ""}${k.rejectReason ? `<br>Last rejection: ${esc(k.rejectReason)}` : ""}</div>
   <div style="display:flex;gap:18px;flex-wrap:wrap">
     <form method="POST" action="/zq-admin/bikers/${r._id}/kyc" style="flex:1;min-width:260px;background:#f0fdf4;padding:12px;border-radius:10px">
@@ -654,8 +749,9 @@ ${kycPanel}
     </div>
     <div class="panel">
       <h3>💬 Message rider</h3>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${Object.entries(SEND_RIDER).map(([w, l]) => `<form method="POST" action="/zq-admin/bikers/${r._id}/send" style="display:inline"><input type="hidden" name="what" value="${w}"><button class="btn btn-sm btn-gray">${l}</button></form>`).join("")}</div>
       <form method="POST" action="/zq-admin/bikers/${r._id}/message">
-        <div class="fg full"><textarea name="text" rows="3" required placeholder="Works if the rider messaged the bot in the last 24h"></textarea></div>
+        <div class="fg full"><textarea name="text" rows="3" required placeholder="Your message - it arrives with a 🏍️ Rider Menu button, even outside 24 h"></textarea></div>
         <button class="btn btn-sm btn-blue">Send WhatsApp</button>
       </form>
     </div>
@@ -785,8 +881,44 @@ ${kycPanel}
     try {
       const r = isId(req.params.id) ? await SupplierProfile.findById(req.params.id).lean() : null;
       if (!r) throw new Error("Rider not found");
-      const ok = await adminMessage(r.phone, String(req.body.text || "").trim());
-      go(res, back, ok ? "success" : "error", ok ? "Message sent." : "Could not send (rider may be outside the 24h WhatsApp window).");
+      const t = String(req.body.text || "").trim();
+      if (!t) throw new Error("Type a message");
+      const via = await sendToRider(r, "menu", t);
+      go(res, back, via !== "failed" ? "success" : "error", via !== "failed" ? `Message sent (${via}).` : "WhatsApp did not accept the message. Try again, or call them.");
+    } catch (err) { go(res, back, "error", err.message); }
+  });
+
+  router.post("/bikers/:id/send", requireSupplierAdmin, async (req, res) => {
+    const back = `/zq-admin/bikers/${req.params.id}`;
+    try {
+      const r = isId(req.params.id) ? await SupplierProfile.findById(req.params.id).lean() : null;
+      if (!r) throw new Error("Rider not found");
+      const what = String(req.body?.what || "");
+      if (!SEND_RIDER[what]) throw new Error("Pick what to send");
+      const via = await sendToRider(r, what);
+      go(res, back, via !== "failed" ? "success" : "error", via !== "failed" ? `${SEND_RIDER[what]} sent (${via}).` : "WhatsApp did not accept the message. Try again, or call them.");
+    } catch (err) { go(res, back, "error", err.message); }
+  });
+
+  router.post("/bikers/:id/photos", requireSupplierAdmin, withFiles([{ name: "idPhoto", maxCount: 1 }, { name: "bikePhoto", maxCount: 1 }]), async (req, res) => {
+    const back = `/zq-admin/bikers/${req.params.id}#kyc`;
+    try {
+      const r = isId(req.params.id) ? await SupplierProfile.findById(req.params.id).lean() : null;
+      if (!r || r.profileType !== "biker") throw new Error("Rider not found");
+      const fl = req.files || {};
+      if (!fl.idPhoto?.[0] && !fl.bikePhoto?.[0]) throw new Error("Choose a photo first.");
+      const set = {};
+      if (fl.idPhoto?.[0]) set["riderKyc.idPhotoUrl"] = await saveRiderPhoto(r.phone, fl.idPhoto[0]);
+      if (fl.bikePhoto?.[0]) Object.assign(set, { "bike.photoUrl": await saveRiderPhoto(r.phone, fl.bikePhoto[0]), "bike.photoSubmittedAt": new Date() });
+      if (set["bike.photoUrl"]) set["riderKyc.selfieUrl"] = set["bike.photoUrl"];
+      const k = r.riderKyc || {};
+      const approved = k.status === "approved" || !!r.bike?.verifiedAt;
+      const hasId = !!(set["riderKyc.idPhotoUrl"] || k.idPhotoUrl), hasBike = !!(set["bike.photoUrl"] || k.selfieUrl || r.bike?.photoUrl);
+      let note = "";
+      if (!approved && hasId && hasBike) { Object.assign(set, { "riderKyc.status": "pending", "riderKyc.submittedAt": new Date(), "riderKyc.rejectReason": "" }); note = " ID + bike photo in - check and approve below."; }
+      await SupplierProfile.updateOne({ _id: r._id }, { $set: set }, { strict: false });
+      invalidateRiderCache(r.phone);
+      go(res, back, "success", `Photo(s) saved.${note}`);
     } catch (err) { go(res, back, "error", err.message); }
   });
 

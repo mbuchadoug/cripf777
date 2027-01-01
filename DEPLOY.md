@@ -1,89 +1,53 @@
-# ZimQuote: buttons that still arrive outside the 24h window
-
-This pack covers admin chat replies, Inbox replies, pay requests, quote messages, Jobs Desk prices, and the List/Register, Request a Quote and Book options sent by admin.
-
-## What changed
+# ZimQuote: register trucks & riders on the web (with photos + WhatsApp buttons)
 
 | File | Change |
 |---|---|
-| services/assuredDesk.js | `notifyAny`: outside 24h, a message with buttons now goes out as a button template (`zq_pay_card` or `zq_request_update`). If that template isn't approved yet, it falls back to the old one-line `zq_ride_update`, exactly as before. Jobs Desk prices go out as a Pay Now card. |
-| services/zqConcierge.js | Pay requests pass ref, description and amount through to the template. "Send to…" messages (rider, truck, seller, quote, book, triage) now carry an Open button outside 24h. |
-| services/zqLeadAlerts.js | Adds `sendButtonNotice`. Uses button versions: zq_customer_update → `zq_request_reply_alert`, zq_admin_alert → `zq_admin_request_alert`, plus `zq_quotation_ready_btn` and `zq_document_ready_btn`. No .env lines are needed. If zq_customer_update or zq_admin_alert was approved without a button (#132018), they still go out without the button instead of being lost. Quotations and invoices still queue until the customer replies, as before. |
-| scripts/zq-template-audit.mjs | New. Shows which templates are approved and how many buttons each has. Run it with `create` to submit the missing ones. |
+| routes/truckAdmin.js | **Register Truck** now takes photos (truck with plate, National ID, extras), "Approve now", "Paid cash", and sends a welcome with the right button. Each owner page gets an **📸 Add photos** box and one-tap WhatsApp buttons (💳 Activate · 📸 Ask for photos · 🚚 My Truck · 👋 Welcome). New **📲 Send sign-up button** box. |
+| routes/bikerAdmin.js | **Register Rider** now takes an ID photo and a rider + bike photo (the old "paste a link" fields are still there, folded away). The welcome message has the right button (💳 Activate / 🪪 Verify my ID). Each rider page gets an **📸 Upload** box in the ID check, one-tap WhatsApp buttons, and **Message rider** now also works outside 24 h. New **📲 Send sign-up button** box. |
+| services/truckOwners.js | One line: the Activate message sent outside 24 h now has the 💳 Activate button. |
 
-Nothing else is touched. Inside 24h everything works exactly as before.
+Photos go in the same private places as photos sent on WhatsApp: the trucks folder, and `rider_kyc_files` plus `private/rider-kyc`. Customers never see them.
 
 ## 1. Check the server files are the ones this pack was built on
-
 ```bash
 cd /var/www/cripf777
-md5sum services/assuredDesk.js services/zqConcierge.js services/zqLeadAlerts.js
+md5sum routes/truckAdmin.js routes/bikerAdmin.js services/truckOwners.js
 ```
-
 You should see:
-
 ```
-8524a5f6c72432e52b0639d00ecf0fcd  services/assuredDesk.js
-551ecdff6fdb2a789391e90fcfd36093  services/zqConcierge.js
-969c6a65a1271d84c0cf8a9682fa2dbd  services/zqLeadAlerts.js
+9c2bed2d26a8dbb3038067a0c90ada3d  routes/truckAdmin.js
+8f47cef4cbc673534ca9a4e084128d89  routes/bikerAdmin.js
+cbdb684aa237a7f08acdb03aa4085cf2  services/truckOwners.js
 ```
-
-If any of them is different, stop and send me that file.
+If any is different, stop and send me that file.
 
 ## 2. Back up
-
 ```bash
-mkdir -p ~/bak/outside24h && cp services/assuredDesk.js services/zqConcierge.js services/zqLeadAlerts.js ~/bak/outside24h/
+mkdir -p ~/bak/partner-register && cp routes/truckAdmin.js routes/bikerAdmin.js services/truckOwners.js ~/bak/partner-register/
 ```
 
 ## 3. Deploy
-
-Unzip into `/var/www/cripf777`, keeping the folders. Then:
-
+Unzip into `/var/www/cripf777`, keeping the folders. Then check:
 ```bash
-md5sum services/assuredDesk.js services/zqConcierge.js services/zqLeadAlerts.js scripts/zq-template-audit.mjs
+md5sum routes/truckAdmin.js routes/bikerAdmin.js services/truckOwners.js
 ```
-
 You should see:
-
 ```
-583d189ead5f1c7e099e120f6cbf6deb  services/assuredDesk.js
-cb57610cb83f6c14c0cd89b115cddf49  services/zqConcierge.js
-f2a17e88632a4f204377444bb90b31c0  services/zqLeadAlerts.js
-580bb6bb2618b73134c45bc337c7d93f  scripts/zq-template-audit.mjs
+d0940e8b3e3f7d36fd7b4279c3bb1fc0  routes/truckAdmin.js
+7e496078f496c513667bea865dc84c18  routes/bikerAdmin.js
+84c6b196f72fe0cae96063363a49f83f  services/truckOwners.js
 ```
-
 ```bash
 pm2 restart cripfcnt && pm2 logs cripfcnt --lines 30
 ```
 
-## 4. Templates
-
-```bash
-node scripts/zq-template-audit.mjs          # look only
-node scripts/zq-template-audit.mjs create   # submit the missing ones
-```
-
-In the audit output:
-- ✅ means approved, Utility, with enough buttons.
-- ⚠️ means approved but missing buttons. The `_btn` version fixes it.
-- ⏳ means still in review.
-
-The PDF-header `_btn` templates may need to be created by hand. If so, the script says so; copy the wording from the chat.
-
-## 5. Test
-
-Use a number that has NOT messaged the bot for over 24h.
-
-1. **Inbox reply:** reply from the web Inbox. You should get "Update on your ZimQuote request" with 📂 Open and 💬 Reply. Tap Reply, type a message, and it lands in the Inbox.
-2. **List option:** send a reply with the "List" option. Tap Open and it starts List My Business.
-3. **Pay request:** send a reply with an amount. You should get "Payment request from ZimQuote" with 💳 Pay Now. Tap it and the EcoCash prompt appears.
-4. **Jobs Desk price:** set a price on a Jobs Desk job. The customer gets the Pay Now card.
-
-If `zq_request_update` or `zq_pay_card` isn't approved yet, the old one-line message still arrives. Nothing is lost.
+## 4. Test (use your own second number)
+1. **Register a truck:** Admin → Trucks → ➕ Register Truck. Fill in the details and pick 2 photos + an ID photo. The owner page should show the photos and the status "⏳ To approve". The number gets "Welcome to ZimQuote Trucks" with 💳 Activate; tap it and the plan card opens.
+2. **Register a rider:** Admin → Riders → ➕ Register Rider with both photos. The ID check shows both photos ("🪪 ID to check"). The number gets the welcome with 💳 Activate.
+3. **Add photos later:** on an owner or rider page, use 📸 Add photos / Upload. After both the ID and the truck/bike photo are in, the ID check is ready to approve.
+4. **Buttons:** on a page, tap 💳 Activate / pay button. It arrives with the button even if that number hasn't messaged the bot for a day.
 
 ## Undo
-
 ```bash
-cp ~/bak/outside24h/*.js services/ && rm -f scripts/zq-template-audit.mjs && pm2 restart cripfcnt
+cp ~/bak/partner-register/truckAdmin.js ~/bak/partner-register/bikerAdmin.js routes/ && cp ~/bak/partner-register/truckOwners.js services/ && pm2 restart cripfcnt
 ```

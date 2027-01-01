@@ -506,6 +506,7 @@ export async function requestPayment(id) {
   if (!o) throw new Error("Truck owner not found");
   if (await inWindow(o.phone)) { await _planCard(o.phone, o); return "buttons"; }
   return notifyAny(o.phone, { text: "Activate your truck listing", ref: "ZimQuote Trucks",
+    buttons: [B("trk_pay", "💳 Activate"), B("trk_menu", "🚚 My Truck")],
     line: `Activate your truck listing (${money(TRUCK_PLANS.monthly.price)}/month or ${money(TRUCK_PLANS.annual.price)}/year) to get jobs. Reply MY TRUCK to pay.` });
 }
 export async function messageOwner(id, text) {
