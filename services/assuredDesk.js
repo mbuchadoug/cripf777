@@ -199,10 +199,11 @@ async function _notify(to, { text, buttons = null, ref = "", line = "", pay = nu
     const ok = buttons?.length ? await _ask(p, text, buttons) : await _say(p, text);
     if (ok) return buttons?.length ? "buttons" : "text";
   }
-  // Outside 24h WITH buttons (or a pay request): a button template - zq_pay_card /
-  // zq_request_update (services/zqLeadAlerts.js) - so the person can still tap.
-  // Until those are approved this falls through to the one-line template below.
-  if (buttons?.length || pay) {
+  // Outside 24h: a button template - zq_pay_card / zq_request_update
+  // (services/zqLeadAlerts.js) - for EVERY message, so the person can tap Reply
+  // (messages without buttons get 🏠 Open → menu + 💬 Reply). If those fail,
+  // the old one-line template below is still tried.
+  {
     try {
       const LA = await import("./zqLeadAlerts.js");
       if (typeof LA.sendButtonNotice === "function") {

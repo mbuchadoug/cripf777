@@ -47,7 +47,7 @@ md5sum services/assuredDesk.js services/zqConcierge.js services/zqLeadAlerts.js 
 You should see:
 
 ```
-5ae641083303f07c2c3a4967d1b60586  services/assuredDesk.js
+583d189ead5f1c7e099e120f6cbf6deb  services/assuredDesk.js
 cb57610cb83f6c14c0cd89b115cddf49  services/zqConcierge.js
 f2a17e88632a4f204377444bb90b31c0  services/zqLeadAlerts.js
 580bb6bb2618b73134c45bc337c7d93f  scripts/zq-template-audit.mjs
