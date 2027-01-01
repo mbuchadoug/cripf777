@@ -413,6 +413,15 @@ const ROUTE_LINE = {
   book:   "Book a biker, truck, plumber or electrician: reply BOOK A SERVICE.",
   triage: "We received your photo. Reply RIDER, TRUCK or QUOTE so we know what it is for."
 };
+// Outside 24 h the one-line template gets a button too (zq_request_update → 📂 Open)
+const ROUTE_BUTTON = {
+  rider:  [B("zqc_iam_rider", "🏍️ Become a Rider"), B("zqc_ask", "💬 Reply")],
+  truck:  [B("zqc_iam_truck", "🚚 List My Truck"), B("zqc_ask", "💬 Reply")],
+  seller: [B("register_supplier", "🏪 List My Business"), B("zqc_ask", "💬 Reply")],
+  quote:  [B("zqc_iam_quote", "📝 Request a Quote"), B("zqc_ask", "💬 Reply")],
+  book:   [B("zqa_home", "⚡ Book a Service"), B("zqc_ask", "💬 Reply")],
+  triage: [B("zqc_home", "❓ What is it for?"), B("zqc_ask", "💬 Reply")]
+};
 const ROUTE_LABEL = { rider: "🏍️ Rider sign-up", truck: "🚚 Truck sign-up", seller: "🏪 List-my-business", quote: "📝 Request a Quote", book: "⚡ Book a Service", triage: "❓ What is this for? card" };
 
 /**
@@ -426,7 +435,7 @@ export async function routeTo(phone, where, { by = "", fromTap = false } = {}) {
   if (!ROUTE_LINE[where]) throw new Error("Unknown place");
   if (!fromTap && !(await _windowOpen(p))) {
     const { notifyAny } = await import("./assuredDesk.js");
-    await notifyAny(p, { text: ROUTE_LINE[where], ref: "ZimQuote", line: ROUTE_LINE[where] });
+    await notifyAny(p, { text: ROUTE_LINE[where], ref: "ZimQuote", line: ROUTE_LINE[where], buttons: ROUTE_BUTTON[where] });
     if (by) await inboxAdd(p, { dir: "out", kind: "note", text: `➡️ Sent: ${ROUTE_LABEL[where]} (template - outside 24 h)`, by });
     return "template";
   }
@@ -819,6 +828,7 @@ export async function adminReplyWithPay(phone, text, { amount, payFor = "", by =
   const { notifyAny } = await import("./assuredDesk.js");
   const how = await notifyAny(p, {
     text: `💬 *ZimQuote*\n\n${body}`, buttons: payButtons(pr),
+    pay: { ref: pr.ref, desc: pr.desc || String(text || "").trim(), amount: pr.amount, payload: `zqi_pay_${pr.ref.toLowerCase()}` },
     ref: pr.ref, line: cut(`${String(text || "").trim()} Amount ${money(pr.amount)}${pr.desc ? " for " + pr.desc : ""}. Reply PAY to pay with EcoCash.`.replace(/\s+/g, " "), 900)
   });
   await inboxAdd(p, { dir: "out", kind: "reply", text: `${String(text || "").trim()}${text ? "\n" : ""}💳 Pay request ${pr.ref}: ${money(pr.amount)}${pr.desc ? " - " + pr.desc : ""}`, by });

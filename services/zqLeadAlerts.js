@@ -95,6 +95,44 @@ export const ALERT_TEMPLATES = {
     button: "Open",
     example: ["New quote request", "0771 472 618 · Harare · 20 bags of cement", "QR-7330F"]
   },
+  // ── Any message with buttons outside 24h (chats, admin replies, register / list / quote options, Set Price …) ──
+  zq_request_update: {
+    isNew: true, use: "Everyone · admin messages, replies, register / list / quote options, Set Price (any time)",
+    body: "🔔 *Update on your ZimQuote request*\n\n🔖 Ref: {{1}}\n📝 {{2}}\n\nTap *Open* to continue, or *Reply* to answer.",
+    buttons: ["📂 Open", "💬 Reply"],
+    example: ["QR-7330F", "A seller sent a price for your 20 bags of cement. Tap Open: See Prices"]
+  },
+  zq_pay_card: {
+    isNew: true, use: "Everyone · pay requests sent by admin + Jobs Desk prices (any time)",
+    body: "💳 *Payment request from ZimQuote*\n\n🔖 Ref: {{1}}\n📝 {{2}}\n💵 Amount: {{3}}\n\nTap *Pay Now* to pay with EcoCash.",
+    buttons: ["💳 Pay Now", "💬 Ask a Question"],
+    example: ["ZQP-4821", "Delivery of 20 bags of cement to Borrowdale", "$45.00"]
+  },
+  // ── Button versions of Quote Desk / admin templates (in case the first ones were approved without buttons) ──
+  zq_request_reply_alert: {
+    isNew: true, use: "Quote Desk · reply / update on a request WITH the View reply button",
+    body: "There is a reply on your ZimQuote request {{1}}.\nReply: {{2}}\nTap View reply below to read it and respond to this request.",
+    button: "View reply",
+    example: ["QR-7330F", "The seller confirmed 20 bags of cement at $12.50 each."]
+  },
+  zq_quotation_ready_btn: {
+    isNew: true, header: "DOCUMENT", use: "Quote Desk · quotation PDF WITH Accept & Pay / Ask a question / No thanks",
+    body: "Your quotation {{1}} is ready.\nFrom: {{2}}\nTotal: {{3}}\nRequest: {{4}}\nThe quotation PDF is attached. Tap a button below to accept and pay, ask a question or say no thanks. This is an automated message from ZimQuote.",
+    buttons: ["Accept & Pay", "Ask a question", "No thanks"],
+    example: ["QT-000009", "ZimQuote", "$400.00", "QR-7330F"]
+  },
+  zq_document_ready_btn: {
+    isNew: true, header: "DOCUMENT", use: "Quote Desk · invoice / receipt PDF WITH Message us",
+    body: "Your {{1}} from ZimQuote is ready.\nReference: {{2}}\nAmount: {{3}}\nThe document is attached. Tap Message us below if you have any questions. This is an automated message from ZimQuote.",
+    buttons: ["Message us"],
+    example: ["invoice INV-000012", "QR-7330F", "$400.00"]
+  },
+  zq_admin_request_alert: {
+    isNew: true, use: "Admins · request waiting for the admin team WITH the Open request button",
+    body: "A customer request on ZimQuote is waiting for the admin team to respond.\nRequest type: {{1}}\nRequest details: {{2}}\nRequest reference: {{3}}\nTap Open request below to handle this request.",
+    button: "Open request",
+    example: ["Quote request", "0771 472 618 · Harare · 20 bags of cement", "QR-7330F"]
+  },
   school_enquiry_waiting: {
     use: "Schools · enquiry waiting (older, school-only)",
     body: "New parent enquiry received on ZimQuote.\nSchool: {{1}}\nAbout: {{2}}\nReference: {{3}}\nReceived: {{4}}\nTap View Enquiry below to read it. This is an automated alert from ZimQuote.",
@@ -301,8 +339,19 @@ export async function usable(name) { return (await isApproved(name)) !== false; 
 export const BUTTON_VERSION = {
   zq_view_alert: process.env.ZQ_VIEW_BTN_TEMPLATE || "zq_view_alert_btn",
   zq_enquiry_alert: process.env.ZQ_ENQUIRY_BTN_TEMPLATE || "zq_enquiry_alert_btn",
-  school_new_application: process.env.ZQ_APP_BTN_TEMPLATE || "school_new_application_btn"
+  school_new_application: process.env.ZQ_APP_BTN_TEMPLATE || "school_new_application_btn",
+  // Quote Desk / admin templates that may have been approved WITHOUT their button
+  // (scripts/zq-template-audit.mjs checks and creates the _btn versions)
+  zq_customer_update: process.env.ZQ_CUSTOMER_UPDATE_BTN || "zq_request_reply_alert",
+  zq_quotation_ready: process.env.ZQ_QUOTATION_BTN || "zq_quotation_ready_btn",
+  zq_document_ready: process.env.ZQ_DOCUMENT_BTN || "zq_document_ready_btn",
+  zq_admin_alert: process.env.ZQ_ADMIN_ALERT_BTN || "zq_admin_request_alert"
 };
+// These may still go out WITHOUT their button when the button version isn't
+// approved yet (a nudge / an admin alert is better late-buttoned than lost).
+// Quotations / documents are NOT on this list: the Quote Desk queues them and
+// delivers the full card the moment the customer replies.
+const NO_BUTTON_OK = new Set(["zq_customer_update", "zq_admin_alert"]);
 export async function sendTemplate(to, name, vars = [], payloads = [], header = null) {
   const alt = payloads.length ? BUTTON_VERSION[name] : "";
   if (alt && alt !== name) {
@@ -311,10 +360,22 @@ export async function sendTemplate(to, name, vars = [], payloads = [], header = 
       // Not approved yet → try the old name (Meta refuses buttons there - the
       // caller's fallback chain then carries on, with both reasons logged)
       try { await _sendTemplateOnce(to, name, vars, payloads, header); return true; }
-      catch (e2) { throw new Error(`${alt}: ${errText(e)} | ${name}: ${errText(e2)}`); }
+      catch (e2) {
+        if (NO_BUTTON_OK.has(name) && _noButtonsErr(e2)) { await _sendTemplateOnce(to, name, vars, [], header); return "nobutton"; }
+        throw new Error(`${alt}: ${errText(e)} | ${name}: ${errText(e2)}`);
+      }
     }
   }
-  return _sendTemplateOnce(to, name, vars, payloads, header);
+  try { return await _sendTemplateOnce(to, name, vars, payloads, header); }
+  catch (e) {
+    if (payloads.length && NO_BUTTON_OK.has(name) && _noButtonsErr(e)) { await _sendTemplateOnce(to, name, vars, [], header); return "nobutton"; }
+    throw e;
+  }
+}
+// Meta: "#132018 … Template does not contain button components, no parameters allowed"
+function _noButtonsErr(e) {
+  const d = JSON.stringify(e?.response?.data?.error || {}) + " " + (e?.message || "");
+  return /132018/.test(d) && /button/i.test(d);
 }
 async function _sendTemplateOnce(to, name, vars = [], payloads = [], header = null) {
   const components = [];
@@ -350,9 +411,9 @@ export async function sendFirst(to, attempts = []) {
   for (const a of attempts) {
     if (!a?.name) continue;
     try {
-      await sendTemplate(to, a.name, a.vars || [], a.payloads || [], a.header || null);
+      const r = await sendTemplate(to, a.name, a.vars || [], a.payloads || [], a.header || null);
       _lastErr.delete(a.name);
-      return { ok: true, name: a.name, error: "" };
+      return { ok: true, name: a.name, error: "", noButton: r === "nobutton" };
     } catch (e) {
       const m = errText(e);
       error += ` | ${a.name}: ${m}`;
@@ -361,6 +422,35 @@ export async function sendFirst(to, attempts = []) {
     }
   }
   return { ok: false, name: "", error: error.replace(/^ \| /, "") };
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ANY message with buttons, outside the 24h window (assuredDesk.notifyAny →
+// Inbox replies, admin messages, register / list / quote / book options, pay
+// requests, Jobs Desk, trucks, riders …)
+//   pay request → zq_pay_card        [ref, what for, amount]   💳 Pay Now · 💬 Ask a Question
+//   otherwise   → zq_request_update  [ref, message]            📂 Open · 💬 Reply
+// "Open" carries the message's main button (List My Business, Request a Quote,
+// Set Price, …) and "Reply" its reply button. → { ok, name, error }
+// ═════════════════════════════════════════════════════════════════════════════
+const PAY_TPL = () => process.env.ZQ_PAY_CARD_TEMPLATE || "zq_pay_card";
+const REQ_TPL = () => process.env.ZQ_REQUEST_UPDATE_TEMPLATE || "zq_request_update";
+const MENU_IDS = /^(main_menu_back|main_menu|menu|zq_home)$/i;
+const REPLY_IDS = /^(zqc_ask|zqc_iam_chat|pjob_reply_.+|qd_chat_.+|qd_upd_.+|.+_reply(_.+)?)$/i;
+export async function sendButtonNotice(to, { ref = "ZimQuote", line = "", buttons = [], pay = null } = {}) {
+  const list = (buttons || []).filter(b => b && b.id);
+  const reply = list.find(b => REPLY_IDS.test(b.id));
+  const open = list.find(b => b !== reply && !MENU_IDS.test(b.id)) || reply || list[0];
+  const replyId = reply?.id || "zqc_ask";
+  const openId = open?.id || "main_menu_back";
+  const hint = open && open !== reply ? ` · Tap Open: ${String(open.title || "").replace(/^[^\p{L}\p{N}]+/u, "")}` : "";
+  const tries = [];
+  if (pay && pay.ref) {
+    tries.push({ name: PAY_TPL(), vars: [pay.ref, cut(oneLine(pay.desc || line || ref), 300) || "ZimQuote", `$${Number(pay.amount || 0).toFixed(2)}`],
+      payloads: [pay.payload || `zqi_pay_${String(pay.ref).toLowerCase()}`, replyId] });
+  }
+  tries.push({ name: REQ_TPL(), vars: [cut(oneLine(ref), 60) || "ZimQuote", cut(oneLine(line) + hint, 900) || "-"], payloads: [openId, replyId] });
+  return sendFirst(to, tries);
 }
 
 /**

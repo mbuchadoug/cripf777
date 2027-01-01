@@ -192,12 +192,24 @@ export async function inWindow(phone) {
  * In window → buttons / text. Outside → approved template (one line) → text.
  * @returns {Promise<"buttons"|"text"|"template"|"failed">}
  */
-async function _notify(to, { text, buttons = null, ref = "", line = "" }) {
+async function _notify(to, { text, buttons = null, ref = "", line = "", pay = null }) {
   const p = intl(to);
   if (!p) return "failed";
   if (await inWindow(p)) {
     const ok = buttons?.length ? await _ask(p, text, buttons) : await _say(p, text);
     if (ok) return buttons?.length ? "buttons" : "text";
+  }
+  // Outside 24h WITH buttons (or a pay request): a button template - zq_pay_card /
+  // zq_request_update (services/zqLeadAlerts.js) - so the person can still tap.
+  // Until those are approved this falls through to the one-line template below.
+  if (buttons?.length || pay) {
+    try {
+      const LA = await import("./zqLeadAlerts.js");
+      if (typeof LA.sendButtonNotice === "function") {
+        const r = await LA.sendButtonNotice(p, { ref: ref || "ZimQuote", line: line || text, buttons: (buttons || []).filter(Boolean), pay });
+        if (r.ok) return "template";
+      }
+    } catch (e) { console.warn(`[ASSURED] button template → ${p}: ${e.message}`); }
   }
   try {
     const { _sendTemplate } = await import("./buyerRequestNotifications.js");
@@ -460,8 +472,10 @@ ${jobLines(j)}
 }
 /** Send (or re-send) the price card to the customer. */
 export async function sendQuote(j) {
+  const pb = _payButtons(j);
   return _notify(j.customerPhone, {
-    text: _quoteText(j), buttons: _payButtons(j), ref: j.ref,
+    text: _quoteText(j), buttons: pb, ref: j.ref,
+    pay: { ref: j.ref, desc: jobOneLine(j), amount: j.price, payload: pb[0]?.id },
     line: `Your price for ${jobOneLine(j)} is ${money(j.price)}. Reply PAY to pay ${isZw(j.customerPhone) ? "with EcoCash" : "by card or EcoCash"}.`
   });
 }
