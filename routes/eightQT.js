@@ -1036,6 +1036,341 @@ router.post("/results/:attemptId/profile", async (req, res) => {
 });
 
 // ══════════════════════════════════════════════════════════════
+// STEP 6c - SHAREABLE QUIZ REVIEW (public, by link)
+// GET /8qt/review/:attemptId          -> graded review (marks best vs chosen)
+// GET /8qt/review/:attemptId/neutral  -> neutral review (no right/wrong marks)
+//
+// These are standalone, self-contained branded pages (no layout coupling),
+// mirroring the admin answer-by-answer review so a finished attempt can be
+// shared by link. Two versions:
+//   graded  - same marking as the admin drawer: best option, chosen option,
+//             per-question verdict, and an accuracy summary.
+//   neutral - shows ONLY what the participant chose. No "best" answer is
+//             revealed, nothing is marked right/wrong, no accuracy summary.
+//             Safe to share with participants/third parties.
+// Results pages are already shareable by attempt id, so these follow the same
+// open-by-link model (attempt ids are unguessable Mongo ObjectIds). Nothing
+// here changes the existing admin review route or any scoring/payment flow.
+// ══════════════════════════════════════════════════════════════
+
+// Minimal HTML escaper for admin-authored question/option text on a public page
+function _esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+// Build the answer-by-answer rows for an attempt (server-side mirror of the
+// admin attempt-detail logic, so both stay consistent).
+async function buildReviewData(attempt) {
+  const questionIds = (attempt.answers || []).map(a => a.questionId);
+  const questions = questionIds.length
+    ? await EightQTQuestion.find({ _id: { $in: questionIds } }).lean()
+    : [];
+  const questionMap = {};
+  for (const q of questions) questionMap[String(q._id)] = q;
+
+  const answerMap = {};
+  for (const a of (attempt.answers || [])) answerMap[String(a.questionId)] = a;
+
+  const rows = [];
+  const served = attempt.questionIds || [];
+  for (let i = 0; i < served.length; i++) {
+    const qid = String(served[i]);
+    const q = questionMap[qid];
+    if (!q) continue;
+
+    const answer = answerMap[qid] || null;
+    const optOrder = attempt.optionsOrder?.[i] || q.options.map((_, idx) => idx);
+
+    // Best option = highest points toward this question's primary quotient
+    const primaryQ = q.quotient;
+    let bestOrigIdx = 0, bestPts = -1;
+    for (let oi = 0; oi < q.options.length; oi++) {
+      const pts = Number(q.options[oi].scores?.[primaryQ] || 0);
+      if (pts > bestPts) { bestPts = pts; bestOrigIdx = oi; }
+    }
+
+    const displayOptions = optOrder.map(origIdx => {
+      const opt = q.options[origIdx] || { text: "", scores: {} };
+      const totalPts = Object.values(opt.scores || {}).reduce((s, v) => s + Number(v), 0);
+      return {
+        text: opt.text,
+        totalPoints: totalPts,
+        isBest: origIdx === bestOrigIdx,
+        wasChosen: answer ? answer.selectedIndex === origIdx : false
+      };
+    });
+
+    const earnedPts = answer
+      ? Object.values(answer.scores || {}).reduce((s, v) => s + Number(v), 0) : 0;
+    const isCorrect = answer ? answer.selectedIndex === bestOrigIdx : null;
+
+    rows.push({
+      questionNumber: i + 1,
+      quotient: q.quotient,
+      text: q.text,
+      isBlended: q.isBlended,
+      options: displayOptions,
+      skipped: !answer,
+      isCorrect,
+      earnedPts
+    });
+  }
+
+  const answered = rows.filter(r => !r.skipped).length;
+  const correct = rows.filter(r => r.isCorrect === true).length;
+  const incorrect = rows.filter(r => r.isCorrect === false).length;
+  const accuracy = answered > 0 ? Math.round((correct / answered) * 100) : 0;
+
+  return { rows, summary: { answered, correct, incorrect, accuracy } };
+}
+
+// Render a full standalone review page. mode = "graded" | "neutral".
+function renderReviewPage({ attempt, rows, summary, mode, siteUrl }) {
+  const neutral = mode === "neutral";
+  const name = attempt.certificateName || attempt.participantName || "Participant";
+  const quizTitle = attempt.quizTitle || (attempt.quizId && attempt.quizId.title) || "CRIPFCnt 8 Quotients Assessment";
+  const gradedUrl  = `${siteUrl}/8qt/review/${attempt._id}`;
+  const neutralUrl = `${siteUrl}/8qt/review/${attempt._id}/neutral`;
+  const thisUrl = neutral ? neutralUrl : gradedUrl;
+
+  // Quotient score strip (the participant's own result - shown in both modes;
+  // it does not mark any answer right or wrong).
+  const scoreBars = (attempt.quotientScores || []).map(s => `
+    <div class="score-row">
+      <span class="s-code">${_esc(s.code)}</span>
+      <span class="s-name">${_esc(s.name || s.code)}</span>
+      <div class="s-bar-wrap"><div class="s-bar" style="width:${Number(s.score) || 0}%"></div></div>
+      <span class="s-score">${Number(s.score) || 0}</span>
+      <span class="s-band">${_esc(s.band || "")}</span>
+    </div>`).join("");
+
+  // Per-question cards
+  const questionCards = rows.map(row => {
+    const opts = row.options.map(opt => {
+      let cls = "", icon = "&#9675;", badge = "";
+      if (neutral) {
+        // Neutral: only the participant's choice is marked, no right/wrong.
+        if (opt.wasChosen) { cls = "opt-chosen"; icon = "&#9679;"; badge = '<span class="opt-badge opt-badge-chosen">Your response</span>'; }
+      } else {
+        // Graded: reveal best + mark chosen correct/incorrect.
+        if (opt.wasChosen && opt.isBest)      { cls = "opt-best";         icon = "&#10003;"; badge = '<span class="opt-badge opt-badge-ok">Your response · best</span>'; }
+        else if (opt.wasChosen && !opt.isBest){ cls = "opt-chosen-wrong"; icon = "&#10007;"; badge = '<span class="opt-badge opt-badge-no">Your response</span>'; }
+        else if (opt.isBest)                  { cls = "opt-best-faint";   icon = "&#9675;";  badge = '<span class="opt-badge opt-badge-best">Best option</span>'; }
+      }
+      const pts = (!neutral && opt.totalPoints > 0) ? `<span class="opt-pts">${opt.totalPoints}pt</span>` : "";
+      return `<div class="opt ${cls}">
+          <span class="opt-icon">${icon}</span>
+          <span class="opt-text">${_esc(opt.text)}</span>
+          ${badge}${pts}
+        </div>`;
+    }).join("");
+
+    let verdict = "";
+    if (neutral) {
+      verdict = row.skipped ? `<div class="verdict verdict-skip">Not answered</div>` : "";
+    } else {
+      verdict = row.skipped
+        ? `<div class="verdict verdict-skip">Not answered</div>`
+        : row.isCorrect
+          ? `<div class="verdict verdict-ok">&#10003; Best option chosen (+${row.earnedPts} pts)</div>`
+          : `<div class="verdict verdict-no">&#10007; A higher-scoring option was available</div>`;
+    }
+
+    return `<div class="qcard">
+        <div class="qhead">
+          <span class="qnum">Q${row.questionNumber}</span>
+          <span class="qchip">${_esc(row.quotient)}</span>
+          ${row.isBlended ? '<span class="qchip qchip-blend">blend</span>' : ""}
+          ${row.skipped ? '<span class="qchip qchip-skip">skipped</span>' : ""}
+        </div>
+        <div class="qtext">${_esc(row.text)}</div>
+        <div class="opts">${opts}</div>
+        ${verdict}
+      </div>`;
+  }).join("");
+
+  const summaryBlock = neutral ? "" : `
+      <div class="summary">
+        <div class="sum-cell"><div class="sum-val">${summary.accuracy}%</div><div class="sum-label">Best-option rate</div></div>
+        <div class="sum-cell"><div class="sum-val" style="color:var(--green)">${summary.correct}</div><div class="sum-label">Best chosen</div></div>
+        <div class="sum-cell"><div class="sum-val" style="color:var(--dark)">${summary.incorrect}</div><div class="sum-label">Other choice</div></div>
+      </div>`;
+
+  const legend = neutral ? "" : `
+      <div class="legend">
+        <span><span class="lg lg-ok">&#10003;</span> best option chosen</span>
+        <span><span class="lg lg-no">&#10007;</span> a higher-scoring option existed</span>
+        <span><span class="lg lg-best">&#9675;</span> best option (not chosen)</span>
+      </div>`;
+
+  // Share controls: the neutral page only ever offers its own (neutral) link,
+  // so sharing it never exposes the graded answers. The graded page offers both.
+  const shareBtns = neutral
+    ? `<button class="sbtn sbtn-navy" data-copy="${neutralUrl}">Copy link</button>`
+    : `<button class="sbtn sbtn-navy" data-copy="${gradedUrl}">Copy this (graded) link</button>
+       <button class="sbtn sbtn-gold" data-copy="${neutralUrl}">Copy neutral link</button>
+       <a class="sbtn sbtn-outline" href="${neutralUrl}" target="_blank" rel="noopener">Open neutral version →</a>`;
+
+  const kicker = neutral ? "Response Review" : "Answer Review";
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>${_esc(name)} · Quiz Review · CRIPFCnt 8QT</title>
+  <link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,600;0,700;1,400&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root{--navy:#1E3A5F;--navy-dark:#0F1C2E;--gold:#C9A961;--gold-light:#E5D4A6;--white:#fff;--light:#F8F9FA;--border:#E9ECEF;--text:#212529;--dark:#495057;--green:#059669;--red:#dc2626}
+    *{margin:0;padding:0;box-sizing:border-box}
+    body{font-family:'Inter',sans-serif;background:var(--light);color:var(--text)}
+    .header{background:linear-gradient(135deg,var(--navy-dark),var(--navy));color:var(--white);padding:40px 5% 44px;text-align:center}
+    .kicker{font-size:.7rem;letter-spacing:3px;text-transform:uppercase;color:var(--gold);font-weight:600;margin-bottom:10px}
+    .header h1{font-family:'Crimson Pro',serif;font-size:clamp(1.6rem,4vw,2.4rem);font-weight:700;margin-bottom:6px}
+    .header .sub{color:var(--gold-light);font-size:.9rem}
+    .header .meta{color:rgba(255,255,255,.7);font-size:.8rem;margin-top:10px}
+    .page{max-width:820px;margin:0 auto;padding:28px 5% 80px}
+    .card{background:var(--white);border-radius:12px;padding:24px;border:1px solid var(--border);box-shadow:0 2px 8px rgba(30,58,95,.06);margin-bottom:20px}
+    .card-title{font-size:.7rem;letter-spacing:2px;text-transform:uppercase;color:var(--gold);font-weight:600;margin-bottom:14px}
+
+    .summary{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px}
+    .sum-cell{background:var(--white);border:1px solid var(--border);border-radius:10px;padding:14px;text-align:center}
+    .sum-val{font-size:1.7rem;font-weight:700;color:var(--navy);line-height:1}
+    .sum-label{font-size:.66rem;text-transform:uppercase;letter-spacing:.8px;color:var(--dark);margin-top:6px}
+
+    .score-row{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--border)}
+    .score-row:last-child{border-bottom:none}
+    .s-code{font-size:.7rem;font-weight:700;color:var(--navy);width:40px}
+    .s-name{flex:1;font-size:.82rem;color:var(--text)}
+    .s-bar-wrap{width:90px;height:6px;background:var(--border);border-radius:99px;overflow:hidden;flex-shrink:0}
+    .s-bar{height:100%;border-radius:99px;background:var(--navy)}
+    .s-score{font-size:.8rem;font-weight:700;color:var(--navy);width:34px;text-align:right}
+    .s-band{font-size:.68rem;color:var(--dark);width:90px;text-align:right}
+
+    .qcard{padding:16px 0;border-bottom:1px solid var(--border)}
+    .qcard:last-child{border-bottom:none}
+    .qhead{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+    .qnum{font-size:.68rem;font-weight:600;color:var(--dark);background:var(--light);padding:2px 8px;border-radius:4px}
+    .qchip{font-size:.66rem;font-weight:700;padding:2px 8px;border-radius:4px;background:#eff6ff;color:var(--navy)}
+    .qchip-blend{background:#fdf8ef;color:#b8943a}
+    .qchip-skip{background:var(--light);color:var(--dark)}
+    .qtext{font-family:'Crimson Pro',serif;font-size:1.05rem;font-weight:600;color:var(--navy);line-height:1.45;margin-bottom:12px}
+    .opts{display:flex;flex-direction:column;gap:7px}
+    .opt{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1.5px solid var(--border);border-radius:9px;font-size:.88rem;line-height:1.45;background:var(--white)}
+    .opt-chosen{border-color:#bfdbfe;background:#eff6ff}
+    .opt-best{border-color:#a7f3d0;background:#ecfdf5}
+    .opt-best-faint{border-color:#a7f3d0;background:#f6fffb}
+    .opt-chosen-wrong{border-color:#fecaca;background:#fef2f2}
+    .opt-icon{flex-shrink:0;font-size:.95rem;color:var(--dark);margin-top:1px}
+    .opt-best .opt-icon,.opt-best-faint .opt-icon{color:var(--green)}
+    .opt-chosen-wrong .opt-icon{color:var(--red)}
+    .opt-chosen .opt-icon{color:var(--navy)}
+    .opt-text{flex:1}
+    .opt-badge{font-size:.6rem;font-weight:700;text-transform:uppercase;letter-spacing:.5px;padding:2px 7px;border-radius:20px;white-space:nowrap;flex-shrink:0;align-self:center}
+    .opt-badge-chosen{background:var(--navy);color:#fff}
+    .opt-badge-ok{background:#d1fae5;color:#065f46}
+    .opt-badge-no{background:#fee2e2;color:#991b1b}
+    .opt-badge-best{background:#d1fae5;color:#065f46}
+    .opt-pts{font-size:.68rem;color:var(--dark);flex-shrink:0;align-self:center}
+    .verdict{font-size:.74rem;font-weight:600;margin-top:8px}
+    .verdict-ok{color:var(--green)}
+    .verdict-no{color:var(--red)}
+    .verdict-skip{color:var(--dark)}
+    .legend{display:flex;gap:16px;flex-wrap:wrap;font-size:.72rem;color:var(--dark);margin-bottom:14px}
+    .legend .lg{font-weight:700;margin-right:3px}
+    .lg-ok{color:var(--green)}.lg-no{color:var(--red)}.lg-best{color:var(--green)}
+
+    .share{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+    .sbtn{padding:.6rem 1.1rem;border-radius:8px;font-size:.82rem;font-weight:600;cursor:pointer;border:none;text-decoration:none;display:inline-flex;align-items:center;font-family:'Inter',sans-serif;transition:all .15s}
+    .sbtn-navy{background:var(--navy);color:#fff}.sbtn-navy:hover{background:var(--navy-dark)}
+    .sbtn-gold{background:var(--gold);color:var(--navy-dark)}.sbtn-gold:hover{background:#b8943a}
+    .sbtn-outline{background:transparent;color:var(--navy);border:1.5px solid var(--border)}.sbtn-outline:hover{border-color:var(--navy)}
+    .note{font-size:.74rem;color:var(--dark);margin-top:10px;line-height:1.5}
+    .foot{text-align:center;font-size:.72rem;color:var(--dark);opacity:.7;padding:8px 5% 40px;line-height:1.6}
+    @media(max-width:560px){.summary{grid-template-columns:repeat(3,1fr)}.s-name{display:none}}
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="kicker">${kicker}</div>
+    <h1>${_esc(name)}</h1>
+    <div class="sub">${_esc(quizTitle)}</div>
+    <div class="meta">${_esc(attempt.archetypeName || "")}${attempt.dominantQuotient ? " · " + _esc(attempt.dominantQuotient) + " dominant" : ""}</div>
+  </div>
+
+  <div class="page">
+
+    <div class="card">
+      <div class="card-title">Share this review</div>
+      <div class="share">${shareBtns}</div>
+      ${neutral
+        ? '<p class="note">This is the neutral version: it shows what the participant chose, without marking any answer right or wrong.</p>'
+        : '<p class="note">The graded link marks the best option on each question. The neutral link hides all right/wrong marking &mdash; share that one with participants.</p>'}
+    </div>
+
+    ${summaryBlock}
+
+    ${scoreBars ? `<div class="card"><div class="card-title">Quotient scores</div>${scoreBars}</div>` : ""}
+
+    <div class="card">
+      <div class="card-title">${neutral ? "Responses" : "Answer by answer"}</div>
+      ${legend}
+      ${questionCards || '<p style="color:var(--dark);font-size:.85rem">No answers recorded.</p>'}
+    </div>
+
+  </div>
+
+  <div class="foot">
+    CRIPFCnt 8 Quotients Assessment &mdash; a Placement Intelligence profile, not a graded academic qualification.
+  </div>
+
+  <script>
+    document.querySelectorAll('.sbtn[data-copy]').forEach(function(b){
+      b.addEventListener('click', function(){
+        var url = b.getAttribute('data-copy');
+        var done = function(){ var t = b.textContent; b.textContent = '\\u2713 Copied'; setTimeout(function(){ b.textContent = t; }, 1600); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(url).then(done, function(){ window.prompt('Copy this link:', url); });
+        } else { window.prompt('Copy this link:', url); }
+      });
+    });
+  </script>
+</body>
+</html>`;
+}
+
+async function _serveReview(req, res, mode) {
+  try {
+    if (!mongoose.isValidObjectId(req.params.attemptId)) {
+      return res.status(404).render("8qt/error", { message: "Review not found." });
+    }
+    const attempt = await EightQTAttempt.findById(req.params.attemptId)
+      .populate("quizId", "title slug")
+      .lean();
+    if (!attempt) return res.status(404).render("8qt/error", { message: "Review not found." });
+    if (attempt.status !== "finished") {
+      return res.status(404).render("8qt/error", { message: "This assessment has not been completed yet, so there is no review to show." });
+    }
+
+    const { rows, summary } = await buildReviewData(attempt);
+    const siteUrl = process.env.SITE_URL || `${req.protocol}://${req.get("host")}`;
+    const html = renderReviewPage({ attempt, rows, summary, mode, siteUrl });
+    res.set("Content-Type", "text/html; charset=utf-8");
+    return res.send(html);
+  } catch (err) {
+    console.error("[8qt review]", err);
+    return res.status(500).render("8qt/error", { message: "Error loading review." });
+  }
+}
+
+// Neutral registered first (distinct path depth, but explicit for clarity).
+router.get("/review/:attemptId/neutral", (req, res) => _serveReview(req, res, "neutral"));
+router.get("/review/:attemptId", (req, res) => _serveReview(req, res, "graded"));
+
+// ══════════════════════════════════════════════════════════════
 // STEP 7 - CERTIFICATE REQUEST FORM
 // GET  /8qt/certificate/:attemptId
 // POST /8qt/certificate/:attemptId

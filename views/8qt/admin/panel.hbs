@@ -1935,6 +1935,19 @@ async function openReviewDrawer(attemptId) {
         ${a.status === 'finished' ? `<button class="btn btn-green btn-sm" onclick="goIssueFromDrawer('${a._id}')">Issue Certificate</button>` : ''}
       </div>
 
+      ${a.status === 'finished' ? `
+      <div style="border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin:0 0 16px;background:#fbfcfe">
+        <div style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:var(--dark);margin-bottom:8px">Share review by link</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button class="btn btn-navy btn-sm" onclick="copyReviewLink('${a._id}','graded',this)">&#128279; Copy graded link</button>
+          <button class="btn btn-gold btn-sm" onclick="copyReviewLink('${a._id}','neutral',this)">&#128279; Copy neutral link</button>
+          <a class="btn btn-outline btn-sm" href="/8qt/review/${a._id}" target="_blank" rel="noopener">Open &#8599;</a>
+        </div>
+        <div style="font-size:.7rem;color:var(--dark);margin-top:8px;line-height:1.5">
+          <strong>Graded</strong> marks the best option per question. <strong>Neutral</strong> shows only what the participant chose &mdash; no right/wrong marking. Share the neutral link with participants.
+        </div>
+      </div>` : ''}
+
       <div style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:var(--dark);margin-bottom:8px">Answer-by-answer review</div>
       <div style="font-size:.72rem;color:var(--dark);margin-bottom:10px">
         <span style="color:var(--green)">&#10003;</span> = best option chosen &nbsp;
@@ -1945,6 +1958,17 @@ async function openReviewDrawer(attemptId) {
     `;
   } catch (e) {
     document.getElementById('drawerBody').innerHTML = `<p style="color:var(--red)">Error: ${e.message}</p>`;
+  }
+}
+
+// Copy a shareable review link (graded or neutral) to the clipboard.
+function copyReviewLink(attemptId, mode, btn) {
+  const url = location.origin + '/8qt/review/' + attemptId + (mode === 'neutral' ? '/neutral' : '');
+  const done = () => { const t = btn.textContent; btn.textContent = '\u2713 Copied'; setTimeout(() => { btn.textContent = t; }, 1600); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(done, () => window.prompt('Copy this link:', url));
+  } else {
+    window.prompt('Copy this link:', url);
   }
 }
 
