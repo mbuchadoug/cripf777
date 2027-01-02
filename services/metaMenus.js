@@ -427,6 +427,21 @@ export async function sendBusinessHomeMenu(to, biz, { isOwner = false } = {}) {
     if (mp) filtered.push(mp);
   }
 
+  // ── 🛠 Job Cards (services/jobCards.js): own row when it fits; a full menu
+  //    folds ⚙ Settings + 🛠 Job Cards into one "Settings & Job Cards" row.
+  //    If the 10-row cut above already dropped ⚙ Settings (multi-branch owners),
+  //    that row brings Settings + Branches & Users back too.
+  if (!filtered.some(i => i.id === "jc_home" || i.id === "jc_more")) {
+    const _jcRow = { id: "jc_home", title: "🛠 Job Cards", description: "Report what needs fixing · track it" };
+    const _moreRow = { id: "jc_more", title: "⚙ Settings & Job Cards", description: "Settings · branches · report & track what needs fixing" };
+    const _setIdx = filtered.findIndex(i => i.id === ACTIONS.SETTINGS_MENU);
+    const _bookIdx = filtered.findIndex(i => i.id === "zqa_home");
+    if (_setIdx >= 0 && filtered.length < 10) filtered.splice(_setIdx, 0, _jcRow);
+    else if (_setIdx >= 0) filtered.splice(_setIdx, 1, _moreRow);
+    else if (filtered.length < 10) filtered.splice(_bookIdx >= 0 ? _bookIdx : filtered.length, 0, _moreRow);
+    else { const _cut = Math.max(0, (_bookIdx >= 0 ? _bookIdx : filtered.length) - 1); filtered.splice(_cut, 1, _moreRow); }
+  }
+
   const name = biz?.name && !biz.name.startsWith("pending_supplier_") ? biz.name : "Your Business";
   return sendList(to, `👋 *${name}*\nWhat would you like to do?${_trialSp ? "\n🔒 Customer numbers hidden - tap *Activate Plan* to see them." : ""}`, filtered);
 }

@@ -42,6 +42,10 @@ export function financeNav(supplierId, active = "") {
   <nav class="fnav">
     ${item("finance",   `${BASE(id)}/finance`,             "💰 Finance")}
     ${item("reports",   `${BASE(id)}/finance-reports`,     "📊 Reports")}
+    ${item("yearly",    `${BASE(id)}/finance/reports`,     "📅 Year · Term · Clerks")}
+    ${item("ledger2",   `${BASE(id)}/finance/reports?view=ledger`, "📒 Detailed Ledger")}
+    ${item("jobcards",  `${BASE(id)}/finance/jobcards`,    "🛠 Job Cards")}
+    ${item("team",      `${BASE(id)}/finance/team`,        "👥 Team & Permissions")}
     <span class="fnav-sep"></span>
     <a href="${BASE(id)}/recurring" class="fnav-item rec${active === "recurring" ? " on" : ""}">🏠 Recurring Billing</a>
     <a href="${BASE(id)}/recurring/ledger" class="fnav-item rec${active === "ledger" ? " on" : ""}">📒 Recurring Ledger</a>

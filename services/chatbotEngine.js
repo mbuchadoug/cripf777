@@ -3719,6 +3719,26 @@ async function _handleIncomingMessageCore({ from, action, hasImage = false, imag
     } catch (_ftErr) { console.warn("[FIRST MESSAGE early]", _ftErr.message); }
   }
 
+  // ── 🛠 JOB CARDS (services/jobCards.js) - staff raise "what needs fixing", the
+  // responsible person updates it (✅ Mark Fixed / 🔧 Working On It), everyone on
+  // the card chats on it. Only "jc_" taps, "job card" words, its own typed steps
+  // and the job photo are taken - everything else carries on below.
+  try {
+    const { handleJobCardMessage } = await import("./jobCards.js");
+    if (await handleJobCardMessage({ from, action, hasImage, imageUrl })) return;
+  } catch (err) { console.error("[JOB CARDS INTERCEPT]", err.message); }
+
+  // ── 📝 ONE-SCREEN FORMS (services/bizForms.js) - 🧾 New Receipt / 📄 Invoice /
+  // 📋 Quotation / 💸 Record Expense / 📥 Stock In / 🔧 Adjust open a WhatsApp form
+  // instead of the questions, once the forms are published (scripts/zq-forms-setup.mjs).
+  // Not published, ZQ_FORMS=off, a trial limit, or any error → the old flow below.
+  if (!hasImage) {
+    try {
+      const { handleFormsMessage } = await import("./bizForms.js");
+      if (await handleFormsMessage({ from, action })) return;
+    } catch (err) { console.error("[FORMS INTERCEPT]", err.message); }
+  }
+
   // ── REVIEWS (services/reviews.js) - runs before search / city / number replies,
   // so "⭐ Reviews" taps, star ratings and typed review comments are never taken
   // as a search, a city or a menu number. Returns false for anything else.

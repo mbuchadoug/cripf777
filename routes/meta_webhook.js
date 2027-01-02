@@ -565,6 +565,14 @@ if (msg.type === "interactive") {
     .trim()
     .toLowerCase();
 }
+    // 📝 A submitted one-screen form (WhatsApp Flow) - services/bizForms.js
+    if (msg.type === "interactive" && msg.interactive?.type === "nfm_reply") {
+      try {
+        const { handleFlowReply } = await import("../services/bizForms.js");
+        if (await handleFlowReply({ from, json: msg.interactive.nfm_reply?.response_json })) return;
+      } catch (err) { console.error("[FORMS WEBHOOK]", err.message); }
+    }
+
     // 🔥 IMPORTANT: do NOT touch res below this line
     await handleIncomingMessage({ from, action, hasImage: false, imageUrl: null, imageCaption: "", rawText: rawTextForEngine });
 

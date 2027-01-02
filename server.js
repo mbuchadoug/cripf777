@@ -113,6 +113,7 @@ import adminScoiReports from "./routes/admin_scoi_reports.js";
 import webPayments from "./routes/web_payments.js";
 import webSubscription from "./routes/web_subscription.js"; // ← ADD
 import zqIntelAdminRoutes, { zqIntelShareRoutes } from "./routes/zqIntelAdmin.js"; // ZimQuote BI reports
+import { bizReportPortal } from "./routes/bizMoneyReports.js";                  // company report link /reports/:id/:token
 
 
 
@@ -595,6 +596,7 @@ app.use("/zq-admin", supplierAdminRoutes);
 // ── ZimQuote business intelligence (needs session - keep AFTER session/passport) ──
 app.use("/zq-admin", zqIntelAdminRoutes);        // /zq-admin/intel, /zq-admin/intel/memo
 app.use("/zq-intel-share", zqIntelShareRoutes);  // public memo-only share links (token-protected)
+app.use("/reports", bizReportPortal);            // company's own read-only reports + job cards (signed link) - routes/bizMoneyReports.js
 
 // ── RESE RESE admin panel (own session gate + body parsing) ──
 app.use("/rese-admin", reseAdminRouter);

@@ -41,6 +41,8 @@ import { requireSupplierAdmin } from "../middleware/supplierAdminAuth.js";
 import SupplierProfile from "../models/supplierProfile.js";
 import { layout, esc } from "./supplierAdmin.js";
 import { financeNav, recurringQuickCard } from "./financeNav.js";
+import { registerFinanceReports } from "./bizMoneyReports.js";
+import { registerJobCardsAdmin } from "./jobCardsAdmin.js";
 
 const router = express.Router({ mergeParams: true });
 
@@ -259,6 +261,12 @@ async function fetchClerkRecurring(biz, phone, since) {
   } catch (_) { return []; }
 }
 
+
+// 📊 Year / term / custom reports by clerk & branch (routes/bizMoneyReports.js),
+// 🛠 Job cards and 👥 Team & permissions (routes/jobCardsAdmin.js).
+// Registered BEFORE /:phone so "reports" / "jobcards" / "team" are never taken as a phone.
+registerFinanceReports(router, { requireSupplierAdmin, layout, esc });
+registerJobCardsAdmin(router, { requireSupplierAdmin, layout, esc });
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 1. COMBINED BUSINESS-WIDE VIEW  - GET /suppliers/:id/finance/all
