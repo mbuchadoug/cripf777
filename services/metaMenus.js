@@ -466,16 +466,27 @@ export async function sendMarketplaceMenu(to, biz, { isOwner = false } = {}) {
    SALES MENU
 ============================================================================= */
 export async function sendSalesMenu(to) {
-  return sendList(to, "🧾 Sales", [
-    // Cash-first: most Zimbabwean businesses sell for cash, so New Receipt leads.
-    { id: ACTIONS.NEW_RECEIPT, title: "🧾 New Receipt" },
-    { id: ACTIONS.NEW_INVOICE, title: "📄 New Invoice" },
-    { id: ACTIONS.NEW_QUOTE, title: "📋 New Quotation" },
-    { id: ACTIONS.VIEW_RECEIPTS, title: "📄 View Receipts" },
-    { id: ACTIONS.VIEW_INVOICES, title: "📄 View Invoices" },
-    { id: ACTIONS.VIEW_QUOTES, title: "📄 View Quotations" },
-    { id: ACTIONS.BACK, title: "⬅ Back" }
-  ]);
+  // Sections + one-line hints so it's clear which document to use.
+  // Cash-first: most Zimbabwean businesses sell for cash, so New Receipt leads.
+  return sendList(to, {
+    text: "🧾 *Sales* - what do you want to record?\n\nEach one opens a quick form, shows you a preview, and only saves when you tap ✅ Save.",
+    buttonLabel: "Choose",
+    sections: [
+      { title: "Record", rows: [
+        { id: ACTIONS.NEW_RECEIPT, title: "🧾 New Receipt", description: "Cash sale - the customer paid now" },
+        { id: ACTIONS.NEW_INVOICE, title: "📄 New Invoice", description: "The customer pays later" },
+        { id: ACTIONS.NEW_QUOTE, title: "📋 New Quotation", description: "A price offer - nothing owed yet" },
+        { id: "form_repeat", title: "🔁 Repeat Last Sale", description: "Same customer & items, today's date" },
+        { id: ACTIONS.RECORD_EXPENSE, title: "💸 Record Expense", description: "Money spent - fuel, rent, stock, salaries" }
+      ] },
+      { title: "View", rows: [
+        { id: ACTIONS.VIEW_RECEIPTS, title: "📄 View Receipts" },
+        { id: ACTIONS.VIEW_INVOICES, title: "📄 View Invoices" },
+        { id: ACTIONS.VIEW_QUOTES, title: "📄 View Quotations" },
+        { id: ACTIONS.BACK, title: "⬅ Back" }
+      ] }
+    ]
+  });
 }
 
 /* =============================================================================

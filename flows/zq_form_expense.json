@@ -96,6 +96,26 @@
               "title": "Other"
             }
           ]
+        },
+        "init_amount": {
+          "type": "string",
+          "__example__": ""
+        },
+        "init_description": {
+          "type": "string",
+          "__example__": ""
+        },
+        "init_date": {
+          "type": "string",
+          "__example__": "2027-01-02"
+        },
+        "init_time": {
+          "type": "string",
+          "__example__": ""
+        },
+        "init_bulk": {
+          "type": "string",
+          "__example__": ""
         }
       },
       "layout": {
@@ -114,7 +134,8 @@
             "name": "amount",
             "label": "Amount",
             "input-type": "number",
-            "required": true
+            "required": false,
+            "init-value": "${data.init_amount}"
           },
           {
             "type": "Dropdown",
@@ -128,6 +149,7 @@
             "name": "description",
             "label": "What for",
             "required": false,
+            "init-value": "${data.init_description}",
             "helper-text": "e.g. Diesel for delivery van"
           },
           {
@@ -158,12 +180,28 @@
             "type": "DatePicker",
             "name": "date",
             "label": "Date",
+            "required": true,
+            "init-value": "${data.init_date}"
+          },
+          {
+            "type": "TextInput",
+            "name": "time",
+            "label": "Time",
             "required": false,
-            "helper-text": "Blank = today"
+            "init-value": "${data.init_time}",
+            "helper-text": "e.g. 14:30 - blank = now"
+          },
+          {
+            "type": "TextArea",
+            "name": "bulk",
+            "label": "More expenses",
+            "required": false,
+            "init-value": "${data.init_bulk}",
+            "helper-text": "One per line: what + amount. e.g. Fuel 20 or Rent 300"
           },
           {
             "type": "Footer",
-            "label": "Save expense",
+            "label": "Preview",
             "on-click-action": {
               "name": "complete",
               "payload": {
@@ -172,7 +210,9 @@
                 "category": "${form.category}",
                 "description": "${form.description}",
                 "method": "${form.method}",
-                "date": "${form.date}"
+                "date": "${form.date}",
+                "time": "${form.time}",
+                "bulk": "${form.bulk}"
               }
             }
           }

@@ -2,14 +2,12 @@
   "version": "6.3",
   "screens": [
     {
-      "id": "FORM",
+      "id": "DETAILS",
       "title": "New invoice",
-      "terminal": true,
-      "success": true,
       "data": {
         "intro": {
           "type": "string",
-          "__example__": "Fill in what you can - you'll see a preview before it's saved."
+          "__example__": "Step 1 of 2: customer and date. Next you add the items."
         },
         "show_branch": {
           "type": "boolean",
@@ -92,6 +90,34 @@
               "description": "$12.50"
             }
           ]
+        },
+        "init_client": {
+          "type": "string",
+          "__example__": "walkin"
+        },
+        "init_new_client": {
+          "type": "string",
+          "__example__": ""
+        },
+        "init_date": {
+          "type": "string",
+          "__example__": "2027-01-02"
+        },
+        "init_time": {
+          "type": "string",
+          "__example__": ""
+        },
+        "init_discount": {
+          "type": "string",
+          "__example__": ""
+        },
+        "init_note": {
+          "type": "string",
+          "__example__": ""
+        },
+        "init_bulk": {
+          "type": "string",
+          "__example__": ""
         }
       },
       "layout": {
@@ -114,6 +140,7 @@
             "name": "client",
             "label": "Customer",
             "required": true,
+            "init-value": "${data.init_client}",
             "data-source": "${data.clients}"
           },
           {
@@ -121,151 +148,170 @@
             "name": "new_client",
             "label": "New customer name",
             "required": false,
+            "init-value": "${data.init_new_client}",
             "helper-text": "Only if they're not in the list above"
-          },
-          {
-            "type": "Dropdown",
-            "name": "p1",
-            "label": "Item 1",
-            "required": false,
-            "data-source": "${data.products}"
-          },
-          {
-            "type": "TextInput",
-            "name": "q1",
-            "label": "Qty 1",
-            "input-type": "number",
-            "required": false,
-            "helper-text": "Blank = 1"
-          },
-          {
-            "type": "TextInput",
-            "name": "u1",
-            "label": "Price 1",
-            "input-type": "number",
-            "required": false,
-            "helper-text": "Blank = list price"
-          },
-          {
-            "type": "Dropdown",
-            "name": "p2",
-            "label": "Item 2",
-            "required": false,
-            "data-source": "${data.products}"
-          },
-          {
-            "type": "TextInput",
-            "name": "q2",
-            "label": "Qty 2",
-            "input-type": "number",
-            "required": false,
-            "helper-text": "Blank = 1"
-          },
-          {
-            "type": "TextInput",
-            "name": "u2",
-            "label": "Price 2",
-            "input-type": "number",
-            "required": false,
-            "helper-text": "Blank = list price"
-          },
-          {
-            "type": "Dropdown",
-            "name": "p3",
-            "label": "Item 3",
-            "required": false,
-            "data-source": "${data.products}"
-          },
-          {
-            "type": "TextInput",
-            "name": "q3",
-            "label": "Qty 3",
-            "input-type": "number",
-            "required": false,
-            "helper-text": "Blank = 1"
-          },
-          {
-            "type": "TextInput",
-            "name": "u3",
-            "label": "Price 3",
-            "input-type": "number",
-            "required": false,
-            "helper-text": "Blank = list price"
-          },
-          {
-            "type": "Dropdown",
-            "name": "p4",
-            "label": "Item 4",
-            "required": false,
-            "data-source": "${data.products}"
-          },
-          {
-            "type": "TextInput",
-            "name": "q4",
-            "label": "Qty 4",
-            "input-type": "number",
-            "required": false,
-            "helper-text": "Blank = 1"
-          },
-          {
-            "type": "TextInput",
-            "name": "u4",
-            "label": "Price 4",
-            "input-type": "number",
-            "required": false,
-            "helper-text": "Blank = list price"
-          },
-          {
-            "type": "Dropdown",
-            "name": "p5",
-            "label": "Item 5",
-            "required": false,
-            "data-source": "${data.products}"
-          },
-          {
-            "type": "TextInput",
-            "name": "q5",
-            "label": "Qty 5",
-            "input-type": "number",
-            "required": false,
-            "helper-text": "Blank = 1"
-          },
-          {
-            "type": "TextInput",
-            "name": "u5",
-            "label": "Price 5",
-            "input-type": "number",
-            "required": false,
-            "helper-text": "Blank = list price"
-          },
-          {
-            "type": "TextArea",
-            "name": "more",
-            "label": "Other items",
-            "required": false,
-            "helper-text": "One per line: name qty x price, e.g. Cement 10 x 12.50"
-          },
-          {
-            "type": "TextInput",
-            "name": "discount",
-            "label": "Discount %",
-            "input-type": "number",
-            "required": false,
-            "visible": "${data.show_discount}"
           },
           {
             "type": "DatePicker",
             "name": "date",
             "label": "Date",
+            "required": true,
+            "init-value": "${data.init_date}"
+          },
+          {
+            "type": "TextInput",
+            "name": "time",
+            "label": "Time",
             "required": false,
-            "helper-text": "Blank = today"
+            "init-value": "${data.init_time}",
+            "helper-text": "e.g. 14:30 - blank = now"
+          },
+          {
+            "type": "TextInput",
+            "name": "discount",
+            "label": "Discount %",
+            "required": false,
+            "visible": "${data.show_discount}",
+            "init-value": "${data.init_discount}"
           },
           {
             "type": "TextArea",
             "name": "note",
             "label": "Note",
             "required": false,
+            "init-value": "${data.init_note}",
             "helper-text": "Optional - shows on your reports"
+          },
+          {
+            "type": "Footer",
+            "label": "Next: add items",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "ITEMS"
+              },
+              "payload": {}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ITEMS",
+      "title": "Items",
+      "terminal": true,
+      "success": true,
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Step 2 of 2: pick the items. Blank qty = 1, blank price = your list price."
+          },
+          {
+            "type": "Dropdown",
+            "name": "p1",
+            "label": "Item 1",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q1",
+            "label": "Qty 1",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u1",
+            "label": "Price 1",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "Dropdown",
+            "name": "p2",
+            "label": "Item 2",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q2",
+            "label": "Qty 2",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u2",
+            "label": "Price 2",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "Dropdown",
+            "name": "p3",
+            "label": "Item 3",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q3",
+            "label": "Qty 3",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u3",
+            "label": "Price 3",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "Dropdown",
+            "name": "p4",
+            "label": "Item 4",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q4",
+            "label": "Qty 4",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u4",
+            "label": "Price 4",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextArea",
+            "name": "bulk",
+            "label": "Bulk items",
+            "required": false,
+            "init-value": "${screen.DETAILS.data.init_bulk}",
+            "helper-text": "One per line: name qty x price. e.g. Cement 10 x 12.50"
+          },
+          {
+            "type": "EmbeddedLink",
+            "text": "➕ Add more items",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "MORE_ITEMS"
+              },
+              "payload": {}
+            }
           },
           {
             "type": "Footer",
@@ -273,9 +319,14 @@
             "on-click-action": {
               "name": "complete",
               "payload": {
-                "branch": "${form.branch}",
-                "client": "${form.client}",
-                "new_client": "${form.new_client}",
+                "branch": "${screen.DETAILS.form.branch}",
+                "client": "${screen.DETAILS.form.client}",
+                "new_client": "${screen.DETAILS.form.new_client}",
+                "date": "${screen.DETAILS.form.date}",
+                "time": "${screen.DETAILS.form.time}",
+                "discount": "${screen.DETAILS.form.discount}",
+                "note": "${screen.DETAILS.form.note}",
+                "bulk": "${form.bulk}",
                 "p1": "${form.p1}",
                 "q1": "${form.q1}",
                 "u1": "${form.u1}",
@@ -287,14 +338,311 @@
                 "u3": "${form.u3}",
                 "p4": "${form.p4}",
                 "q4": "${form.q4}",
-                "u4": "${form.u4}",
+                "u4": "${form.u4}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "MORE_ITEMS",
+      "title": "More items",
+      "terminal": true,
+      "success": true,
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Items 5 to 8. Tap Preview when you're done."
+          },
+          {
+            "type": "Dropdown",
+            "name": "p5",
+            "label": "Item 5",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q5",
+            "label": "Qty 5",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u5",
+            "label": "Price 5",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "Dropdown",
+            "name": "p6",
+            "label": "Item 6",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q6",
+            "label": "Qty 6",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u6",
+            "label": "Price 6",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "Dropdown",
+            "name": "p7",
+            "label": "Item 7",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q7",
+            "label": "Qty 7",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u7",
+            "label": "Price 7",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "Dropdown",
+            "name": "p8",
+            "label": "Item 8",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q8",
+            "label": "Qty 8",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u8",
+            "label": "Price 8",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "EmbeddedLink",
+            "text": "➕ Add more items",
+            "on-click-action": {
+              "name": "navigate",
+              "next": {
+                "type": "screen",
+                "name": "EXTRA_ITEMS"
+              },
+              "payload": {}
+            }
+          },
+          {
+            "type": "Footer",
+            "label": "Preview",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "branch": "${screen.DETAILS.form.branch}",
+                "client": "${screen.DETAILS.form.client}",
+                "new_client": "${screen.DETAILS.form.new_client}",
+                "date": "${screen.DETAILS.form.date}",
+                "time": "${screen.DETAILS.form.time}",
+                "discount": "${screen.DETAILS.form.discount}",
+                "note": "${screen.DETAILS.form.note}",
+                "bulk": "${screen.ITEMS.form.bulk}",
+                "p1": "${screen.ITEMS.form.p1}",
+                "q1": "${screen.ITEMS.form.q1}",
+                "u1": "${screen.ITEMS.form.u1}",
+                "p2": "${screen.ITEMS.form.p2}",
+                "q2": "${screen.ITEMS.form.q2}",
+                "u2": "${screen.ITEMS.form.u2}",
+                "p3": "${screen.ITEMS.form.p3}",
+                "q3": "${screen.ITEMS.form.q3}",
+                "u3": "${screen.ITEMS.form.u3}",
+                "p4": "${screen.ITEMS.form.p4}",
+                "q4": "${screen.ITEMS.form.q4}",
+                "u4": "${screen.ITEMS.form.u4}",
                 "p5": "${form.p5}",
                 "q5": "${form.q5}",
                 "u5": "${form.u5}",
-                "more": "${form.more}",
-                "discount": "${form.discount}",
-                "date": "${form.date}",
-                "note": "${form.note}"
+                "p6": "${form.p6}",
+                "q6": "${form.q6}",
+                "u6": "${form.u6}",
+                "p7": "${form.p7}",
+                "q7": "${form.q7}",
+                "u7": "${form.u7}",
+                "p8": "${form.p8}",
+                "q8": "${form.q8}",
+                "u8": "${form.u8}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "EXTRA_ITEMS",
+      "title": "More items",
+      "terminal": true,
+      "success": true,
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "Items 9 to 12. Tap Preview when you're done."
+          },
+          {
+            "type": "Dropdown",
+            "name": "p9",
+            "label": "Item 9",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q9",
+            "label": "Qty 9",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u9",
+            "label": "Price 9",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "Dropdown",
+            "name": "p10",
+            "label": "Item 10",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q10",
+            "label": "Qty 10",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u10",
+            "label": "Price 10",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "Dropdown",
+            "name": "p11",
+            "label": "Item 11",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q11",
+            "label": "Qty 11",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u11",
+            "label": "Price 11",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "Dropdown",
+            "name": "p12",
+            "label": "Item 12",
+            "required": false,
+            "data-source": "${screen.DETAILS.data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q12",
+            "label": "Qty 12",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "TextInput",
+            "name": "u12",
+            "label": "Price 12",
+            "input-type": "number",
+            "required": false
+          },
+          {
+            "type": "Footer",
+            "label": "Preview",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "branch": "${screen.DETAILS.form.branch}",
+                "client": "${screen.DETAILS.form.client}",
+                "new_client": "${screen.DETAILS.form.new_client}",
+                "date": "${screen.DETAILS.form.date}",
+                "time": "${screen.DETAILS.form.time}",
+                "discount": "${screen.DETAILS.form.discount}",
+                "note": "${screen.DETAILS.form.note}",
+                "bulk": "${screen.ITEMS.form.bulk}",
+                "p1": "${screen.ITEMS.form.p1}",
+                "q1": "${screen.ITEMS.form.q1}",
+                "u1": "${screen.ITEMS.form.u1}",
+                "p2": "${screen.ITEMS.form.p2}",
+                "q2": "${screen.ITEMS.form.q2}",
+                "u2": "${screen.ITEMS.form.u2}",
+                "p3": "${screen.ITEMS.form.p3}",
+                "q3": "${screen.ITEMS.form.q3}",
+                "u3": "${screen.ITEMS.form.u3}",
+                "p4": "${screen.ITEMS.form.p4}",
+                "q4": "${screen.ITEMS.form.q4}",
+                "u4": "${screen.ITEMS.form.u4}",
+                "p5": "${screen.MORE_ITEMS.form.p5}",
+                "q5": "${screen.MORE_ITEMS.form.q5}",
+                "u5": "${screen.MORE_ITEMS.form.u5}",
+                "p6": "${screen.MORE_ITEMS.form.p6}",
+                "q6": "${screen.MORE_ITEMS.form.q6}",
+                "u6": "${screen.MORE_ITEMS.form.u6}",
+                "p7": "${screen.MORE_ITEMS.form.p7}",
+                "q7": "${screen.MORE_ITEMS.form.q7}",
+                "u7": "${screen.MORE_ITEMS.form.u7}",
+                "p8": "${screen.MORE_ITEMS.form.p8}",
+                "q8": "${screen.MORE_ITEMS.form.q8}",
+                "u8": "${screen.MORE_ITEMS.form.u8}",
+                "p9": "${form.p9}",
+                "q9": "${form.q9}",
+                "u9": "${form.u9}",
+                "p10": "${form.p10}",
+                "q10": "${form.q10}",
+                "u10": "${form.u10}",
+                "p11": "${form.p11}",
+                "q11": "${form.q11}",
+                "u11": "${form.u11}",
+                "p12": "${form.p12}",
+                "q12": "${form.q12}",
+                "u12": "${form.u12}"
               }
             }
           }
