@@ -1,0 +1,183 @@
+{
+  "version": "6.3",
+  "screens": [
+    {
+      "id": "FORM",
+      "title": "Record expense",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "show_branch": {
+          "type": "boolean",
+          "__example__": false
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "-",
+              "title": "Main branch"
+            }
+          ]
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "Transport",
+              "title": "Transport"
+            },
+            {
+              "id": "Utilities",
+              "title": "Utilities"
+            },
+            {
+              "id": "Rent",
+              "title": "Rent"
+            },
+            {
+              "id": "Salaries",
+              "title": "Salaries"
+            },
+            {
+              "id": "Supplies",
+              "title": "Supplies"
+            },
+            {
+              "id": "Stock purchase",
+              "title": "Stock purchase"
+            },
+            {
+              "id": "Maintenance",
+              "title": "Maintenance"
+            },
+            {
+              "id": "Marketing",
+              "title": "Marketing"
+            },
+            {
+              "id": "Bank charges",
+              "title": "Bank charges"
+            },
+            {
+              "id": "Food",
+              "title": "Food"
+            },
+            {
+              "id": "Other",
+              "title": "Other"
+            }
+          ]
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Dropdown",
+            "name": "branch",
+            "label": "Branch",
+            "required": false,
+            "visible": "${data.show_branch}",
+            "data-source": "${data.branches}"
+          },
+          {
+            "type": "TextInput",
+            "name": "amount",
+            "label": "Amount",
+            "input-type": "number",
+            "required": true
+          },
+          {
+            "type": "Dropdown",
+            "name": "category",
+            "label": "Category",
+            "required": true,
+            "data-source": "${data.categories}"
+          },
+          {
+            "type": "TextInput",
+            "name": "description",
+            "label": "What for",
+            "required": false,
+            "helper-text": "e.g. Diesel for delivery van"
+          },
+          {
+            "type": "RadioButtonsGroup",
+            "name": "method",
+            "label": "Paid with",
+            "required": true,
+            "data-source": [
+              {
+                "id": "Cash",
+                "title": "💵 Cash"
+              },
+              {
+                "id": "EcoCash",
+                "title": "📱 EcoCash"
+              },
+              {
+                "id": "Bank",
+                "title": "🏦 Bank"
+              },
+              {
+                "id": "Other",
+                "title": "Other"
+              }
+            ]
+          },
+          {
+            "type": "DatePicker",
+            "name": "date",
+            "label": "Date",
+            "required": false,
+            "helper-text": "Blank = today"
+          },
+          {
+            "type": "Footer",
+            "label": "Save expense",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "branch": "${form.branch}",
+                "amount": "${form.amount}",
+                "category": "${form.category}",
+                "description": "${form.description}",
+                "method": "${form.method}",
+                "date": "${form.date}"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

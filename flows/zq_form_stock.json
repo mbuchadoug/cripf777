@@ -1,0 +1,123 @@
+{
+  "version": "6.3",
+  "screens": [
+    {
+      "id": "FORM",
+      "title": "Stock update",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "i1",
+              "title": "Cement 50kg",
+              "description": "On hand: 40 bags"
+            }
+          ]
+        },
+        "modes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "in",
+              "title": "📥 Stock in (received)"
+            },
+            {
+              "id": "count",
+              "title": "🎯 Counted - set exact"
+            },
+            {
+              "id": "loss",
+              "title": "🔧 Loss / damage"
+            }
+          ]
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "RadioButtonsGroup",
+            "name": "mode",
+            "label": "What happened",
+            "required": true,
+            "data-source": "${data.modes}"
+          },
+          {
+            "type": "Dropdown",
+            "name": "item",
+            "label": "Product",
+            "required": true,
+            "data-source": "${data.items}"
+          },
+          {
+            "type": "TextInput",
+            "name": "qty",
+            "label": "Quantity",
+            "input-type": "number",
+            "required": true,
+            "helper-text": "Received, counted or lost"
+          },
+          {
+            "type": "TextInput",
+            "name": "cost",
+            "label": "Unit cost",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Stock in only - optional"
+          },
+          {
+            "type": "TextInput",
+            "name": "note",
+            "label": "Note",
+            "required": false
+          },
+          {
+            "type": "Footer",
+            "label": "Save",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "mode": "${form.mode}",
+                "item": "${form.item}",
+                "qty": "${form.qty}",
+                "cost": "${form.cost}",
+                "note": "${form.note}"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

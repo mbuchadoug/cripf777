@@ -1,0 +1,305 @@
+{
+  "version": "6.3",
+  "screens": [
+    {
+      "id": "FORM",
+      "title": "New receipt",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "intro": {
+          "type": "string",
+          "__example__": "Fill in what you can - you'll see a preview before it's saved."
+        },
+        "show_branch": {
+          "type": "boolean",
+          "__example__": false
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "-",
+              "title": "Main branch"
+            }
+          ]
+        },
+        "show_discount": {
+          "type": "boolean",
+          "__example__": true
+        },
+        "clients": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "walkin",
+              "title": "Walk-in customer"
+            },
+            {
+              "id": "new",
+              "title": "➕ New customer"
+            }
+          ]
+        },
+        "products": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            }
+          },
+          "__example__": [
+            {
+              "id": "p1",
+              "title": "Cement 50kg",
+              "description": "$12.50"
+            }
+          ]
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextBody",
+            "text": "${data.intro}"
+          },
+          {
+            "type": "Dropdown",
+            "name": "branch",
+            "label": "Branch",
+            "required": false,
+            "visible": "${data.show_branch}",
+            "data-source": "${data.branches}"
+          },
+          {
+            "type": "Dropdown",
+            "name": "client",
+            "label": "Customer",
+            "required": true,
+            "data-source": "${data.clients}"
+          },
+          {
+            "type": "TextInput",
+            "name": "new_client",
+            "label": "New customer name",
+            "required": false,
+            "helper-text": "Only if they're not in the list above"
+          },
+          {
+            "type": "Dropdown",
+            "name": "p1",
+            "label": "Item 1",
+            "required": false,
+            "data-source": "${data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q1",
+            "label": "Qty 1",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Blank = 1"
+          },
+          {
+            "type": "TextInput",
+            "name": "u1",
+            "label": "Price 1",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Blank = list price"
+          },
+          {
+            "type": "Dropdown",
+            "name": "p2",
+            "label": "Item 2",
+            "required": false,
+            "data-source": "${data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q2",
+            "label": "Qty 2",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Blank = 1"
+          },
+          {
+            "type": "TextInput",
+            "name": "u2",
+            "label": "Price 2",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Blank = list price"
+          },
+          {
+            "type": "Dropdown",
+            "name": "p3",
+            "label": "Item 3",
+            "required": false,
+            "data-source": "${data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q3",
+            "label": "Qty 3",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Blank = 1"
+          },
+          {
+            "type": "TextInput",
+            "name": "u3",
+            "label": "Price 3",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Blank = list price"
+          },
+          {
+            "type": "Dropdown",
+            "name": "p4",
+            "label": "Item 4",
+            "required": false,
+            "data-source": "${data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q4",
+            "label": "Qty 4",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Blank = 1"
+          },
+          {
+            "type": "TextInput",
+            "name": "u4",
+            "label": "Price 4",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Blank = list price"
+          },
+          {
+            "type": "Dropdown",
+            "name": "p5",
+            "label": "Item 5",
+            "required": false,
+            "data-source": "${data.products}"
+          },
+          {
+            "type": "TextInput",
+            "name": "q5",
+            "label": "Qty 5",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Blank = 1"
+          },
+          {
+            "type": "TextInput",
+            "name": "u5",
+            "label": "Price 5",
+            "input-type": "number",
+            "required": false,
+            "helper-text": "Blank = list price"
+          },
+          {
+            "type": "TextArea",
+            "name": "more",
+            "label": "Other items",
+            "required": false,
+            "helper-text": "One per line: name qty x price, e.g. Cement 10 x 12.50"
+          },
+          {
+            "type": "TextInput",
+            "name": "discount",
+            "label": "Discount %",
+            "input-type": "number",
+            "required": false,
+            "visible": "${data.show_discount}"
+          },
+          {
+            "type": "DatePicker",
+            "name": "date",
+            "label": "Date",
+            "required": false,
+            "helper-text": "Blank = today"
+          },
+          {
+            "type": "TextArea",
+            "name": "note",
+            "label": "Note",
+            "required": false,
+            "helper-text": "Optional - shows on your reports"
+          },
+          {
+            "type": "Footer",
+            "label": "Preview",
+            "on-click-action": {
+              "name": "complete",
+              "payload": {
+                "branch": "${form.branch}",
+                "client": "${form.client}",
+                "new_client": "${form.new_client}",
+                "p1": "${form.p1}",
+                "q1": "${form.q1}",
+                "u1": "${form.u1}",
+                "p2": "${form.p2}",
+                "q2": "${form.q2}",
+                "u2": "${form.u2}",
+                "p3": "${form.p3}",
+                "q3": "${form.q3}",
+                "u3": "${form.u3}",
+                "p4": "${form.p4}",
+                "q4": "${form.q4}",
+                "u4": "${form.u4}",
+                "p5": "${form.p5}",
+                "q5": "${form.q5}",
+                "u5": "${form.u5}",
+                "more": "${form.more}",
+                "discount": "${form.discount}",
+                "date": "${form.date}",
+                "note": "${form.note}"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

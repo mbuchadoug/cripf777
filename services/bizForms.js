@@ -214,19 +214,21 @@ export async function handleFormsMessage({ from, action }) {
       return true;
     }
     const kind = TAP[a];
-    if (!kind || formsOff()) return false;
+    if (!kind) return false;
+    const why = (r) => { console.log(`[FORMS] ${a} from ${phone}: ${r} → old questions`); return false; };
+    if (formsOff()) return why("ZQ_FORMS=off");
     const ids = await flowIds();
-    if (!ids[kind]) return false;
+    if (!ids[kind]) return why(`no published "${KINDS[kind].name}" form yet - run: node scripts/zq-forms-setup.mjs`);
     const t = await sessionTemp(phone);
-    if (t.zqFormSkip === kind) { await setTemp(phone, {}, ["zqFormSkip"]); return false; }   // STEPS: let the old flow run
+    if (t.zqFormSkip === kind) { await setTemp(phone, {}, ["zqFormSkip"]); return why("they replied STEPS"); }
     const ctx = await ctxFor(from);
-    if (!ctx) return false;
-    if (ctx.biz.package === "trial" && (kind === "receipt" || kind === "quote")) return false;   // the engine shows the upgrade prompt
-    if (kind === "stock") { const svc = await import("./stockService.js"); if (!(await svc.isStockEnabled(ctx.biz._id))) return false; }
+    if (!ctx) return why("not a business user of an active business (or suspended)");
+    if (ctx.biz.package === "trial" && (kind === "receipt" || kind === "quote")) return why("trial package - upgrade prompt");
+    if (kind === "stock") { const svc = await import("./stockService.js"); if (!(await svc.isStockEnabled(ctx.biz._id))) return why("stock tracking is off"); }
     await sendForm(from, kind, ctx, { action: a, mode: a === "stock_adjust" ? "loss" : "in", targetBranchId: ctx.biz.sessionData?.targetBranchId || null });
     return true;
   } catch (e) {
-    console.error("[FORMS]", e?.response?.data?.error?.message || e.message);
+    console.error(`[FORMS] ${a}: Meta refused the form → old questions:`, JSON.stringify(e?.response?.data?.error || e.message));
     return false;   // any problem → the old questions carry on
   }
 }
